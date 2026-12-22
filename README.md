@@ -3,7 +3,9 @@
 安卓 8.0+（API 26+）可用的漫画 / 小说阅读器，**本地优先 + 插件化来源 + MIT 开源**。
 一个 WebView 壳（纯 Android SDK，无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
-- 安装包：`dist/Nang0ng-manga-v1.0.0.apk`（约 315 KB）
+- 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
+- 安装包：[Nang0ng-manga-v1.0.0.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.0/Nang0ng-manga-v1.0.0.apk)（约 315 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.0.apk`）
+- 开源协议：[MIT](LICENSE)
 - 桌面名称 / 图标：`Nang0ng-manga-v1.0.0`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
 
