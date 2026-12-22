@@ -289,9 +289,13 @@ async function readFileText(file) {
 
 async function saveBytesToPhone(filename, bytes, mime) {
   const safeName = sanitizeFilename(filename, 'file.bin');
-  if (HTTP.NATIVE && window.Native && window.Native.saveFile) {
+  if (HTTP.NATIVE && window.Native && (window.Native.saveFileAsync || window.Native.saveFile)) {
     try {
-      const res = JSON.parse(window.Native.saveFile(safeName, toBase64(bytes), mime) || '{}');
+      const b64 = toBase64(bytes);
+      const raw = window.Native.saveFileAsync
+        ? await window.Native.saveFileAsync(safeName, b64, mime)
+        : window.Native.saveFile(safeName, b64, mime);
+      const res = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
       if (res.ok) {
         toast('已保存：' + res.path);
       } else {

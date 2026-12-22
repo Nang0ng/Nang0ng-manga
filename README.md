@@ -1,13 +1,15 @@
 # 南宫漫画（Nangong Manga）
 
-安卓 8.0+（API 26+）可用的漫画 / 小说阅读器，**本地优先 + 插件化来源 + MIT 开源**。
-一个 WebView 壳（纯 Android SDK，无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
+安卓 8.0+（API 26+）与 iOS 16.4+ 可用的漫画 / 小说阅读器，**本地优先 + 插件化来源 + MIT 开源**。
+一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
 - 安装包：[Nang0ng-manga-v1.0.0.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.0/Nang0ng-manga-v1.0.0.apk)（约 315 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.0.apk`）
+- iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
 - 开源协议：[MIT](LICENSE)
 - 桌面名称 / 图标：`Nang0ng-manga-v1.0.0`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
+- iOS：最低 iOS 16.4，iPhone 竖屏；与 Android 共用 `android/assets/www` 前端，见 [ios/README.md](ios/README.md)
 
 ## 功能
 
@@ -37,6 +39,11 @@ nangong-manga/
 │  ├─ java/com/nangong/manga/MainActivity.java   WebView 壳 / 代理 / 文件桥
 │  ├─ res/                       主题、字符串、自适应图标、网络安全配置
 │  └─ assets/www/                前端（index.html / app.css / js / plugins）
+├─ ios/                           iOS 工程（SwiftUI + WKWebView，共用同一前端）
+│  ├─ NangongManga.xcodeproj/    Xcode 工程（共享 scheme）
+│  ├─ NangongManga/              Swift 壳源码 / Info.plist / 图标 / www
+│  └─ scripts/                   build-ios.sh、sync-www.ps1、resign-ipa.ps1
+├─ .github/workflows/ios.yml      GitHub Actions：macOS 构建未签名 / 签名 IPA
 ├─ scripts/build-apk.ps1         一键构建并签名 APK
 ├─ scripts/make-icons.ps1        由 branding/avatar-source.jpg 生成启动图标与网页头像
 ├─ branding/                     头像源图 / 1024 母版 / 圆形图标预览
@@ -79,6 +86,16 @@ powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
 6. `apksigner verify` + `aapt2 dump badging` 自检。
 
 签名密钥：`keystore/nangong.keystore`，别名 `nangong`，storepass / keypass 均为 `nangong123`。这是公开的本地测试密钥，用于自用和自行升级覆盖安装；如要发布，请换成自己的私钥。
+
+## iOS 版
+
+iOS 16.4+ 的独立工程在 `ios/`：SwiftUI + WKWebView 壳，`WKURLSchemeHandler` 提供 `ngapp://localhost` 的本地资源与同源网络代理，`window.Native` 注入对应的 JS 桥（支持 `saveFileAsync` 分块保存）。签名与安装有三种路径：
+
+- Xcode 打开工程选 Team 后 Run / Archive（自动签名）
+- macOS 命令行：`ios/scripts/build-ios.sh --team <TEAM_ID>`（自动签名）或直接运行产出未签名 IPA
+- GitHub Actions `iOS Build`：默认产出未签名 IPA；配置 `IOS_P12_BASE64` / `IOS_P12_PASSWORD` / `IOS_PROFILE_BASE64` 后产出已签名 IPA
+
+Windows 上可用 Sideloadly（Apple ID 签名）或 `ios/scripts/resign-ipa.ps1`（zsign + 自己的 p12 / mobileprovision）重签。完整说明见 [ios/README.md](ios/README.md)。
 
 ## 测试
 

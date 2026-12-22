@@ -1,0 +1,29 @@
+{
+  "schema": "mangahub.plugin/1",
+  "id": "template.novel",
+  "name": "通用小说源模板",
+  "version": "0.1.0",
+  "author": "南宫漫画",
+  "description": "空白小说适配模板：改 config.baseUrl 与字段路径即可接入站点，默认禁用。",
+  "homepage": "",
+  "language": "zh",
+  "kind": "novel",
+  "nsfw": false,
+  "tags": [
+    "模板"
+  ],
+  "script": "\n// 通用 HTTP 小说模板：按目标站点接口改 URL 与字段路径即可\nreturn {\n  async search(keyword, page) {\n    const base = ctx.config.baseUrl || 'https://example.com';\n    const json = await ctx.getJSON(base + '/search?q=' + ctx.encode(keyword) + '&page=' + (page || 1));\n    const data = ctx.pick(json, ctx.config.searchPath || 'data') || [];\n    return data.map(function (m) {\n      return {\n        id: String(ctx.pick(m, ctx.config.idField || 'id') || ''),\n        title: String(ctx.pick(m, ctx.config.titleField || 'name') || ''),\n        author: String(ctx.pick(m, ctx.config.authorField || 'author') || ''),\n        cover: String(ctx.pick(m, ctx.config.coverField || 'cover') || ''),\n        description: String(ctx.pick(m, ctx.config.descField || 'description') || ''),\n        tags: [],\n      };\n    });\n  },\n  async chapters(bookId) {\n    const base = ctx.config.baseUrl || 'https://example.com';\n    const json = await ctx.getJSON(base + '/book/' + bookId + '/chapters');\n    const data = ctx.pick(json, ctx.config.chaptersPath || 'chapters') || [];\n    return data.map(function (c, i) {\n      return {\n        id: String(ctx.pick(c, ctx.config.chapterIdField || 'id') || ('c' + i)),\n        title: String(ctx.pick(c, ctx.config.chapterTitleField || 'title') || ('第 ' + (i + 1) + ' 章')),\n        number: i + 1,\n        date: '',\n      };\n    });\n  },\n  async content(chapterId) {\n    const base = ctx.config.baseUrl || 'https://example.com';\n    const json = await ctx.getJSON(base + '/chapter/' + chapterId);\n    return String(ctx.pick(json, ctx.config.contentPath || 'content') || '');\n  },\n};\n",
+  "config": {
+    "baseUrl": "https://example.com",
+    "searchPath": "data",
+    "idField": "id",
+    "titleField": "name",
+    "authorField": "author",
+    "coverField": "cover",
+    "descField": "description",
+    "chaptersPath": "chapters",
+    "chapterIdField": "id",
+    "chapterTitleField": "title",
+    "contentPath": "content"
+  }
+}

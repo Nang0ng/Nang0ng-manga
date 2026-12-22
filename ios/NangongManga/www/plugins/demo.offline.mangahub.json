@@ -1,0 +1,18 @@
+{
+  "schema": "mangahub.plugin/1",
+  "id": "demo.offline",
+  "name": "离线示例",
+  "version": "1.0.0",
+  "author": "南宫漫画",
+  "description": "内置离线示例源，2 本示例漫画 × 4 页 SVG，用来演示搜索→收藏→阅读→下载→导出 CBZ。",
+  "homepage": "",
+  "language": "zh",
+  "kind": "manga",
+  "nsfw": false,
+  "tags": [
+    "演示",
+    "离线"
+  ],
+  "script": "\nconst COVER = function (t) {\n  const svg = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"300\" height=\"420\"><rect width=\"300\" height=\"420\" fill=\"#2b2f45\"/><text x=\"150\" y=\"200\" font-size=\"24\" fill=\"#fff\" text-anchor=\"middle\">' + t + '</text><text x=\"150\" y=\"240\" font-size=\"14\" fill=\"#aaa\" text-anchor=\"middle\">离线示例</text></svg>';\n  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);\n};\nconst PAGE = function (n) {\n  const svg = '<svg xmlns=\"http://www.w3.org/2000/svg\" width=\"720\" height=\"1024\"><rect width=\"720\" height=\"1024\" fill=\"#ffffff\"/><rect x=\"40\" y=\"40\" width=\"640\" height=\"944\" fill=\"#eef0ff\" stroke=\"#c9d2ff\" stroke-width=\"4\"/><text x=\"360\" y=\"500\" font-size=\"44\" fill=\"#333\" text-anchor=\"middle\">示例第 ' + n + ' 页</text></svg>';\n  return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);\n};\nconst BOOKS = [\n  { id: 'demo-1', title: '南宫示例 · 体验漫画', author: '南宫漫画', tags: ['演示', '离线'], desc: '离线示例数据，用来体验搜索、收藏、阅读、下载、导出 CBZ 的完整流程。', chapters: 3 },\n  { id: 'demo-2', title: '南宫示例 · 第二本', author: '南宫漫画', tags: ['演示'], desc: '第二本示例书，体验多来源合并搜索。', chapters: 4 },\n];\nreturn {\n  async search(keyword) {\n    const k = String(keyword || '').trim().toLowerCase();\n    return BOOKS.filter(function (b) { return !k || b.title.toLowerCase().includes(k) || b.author.includes(k); })\n      .map(function (b) { return { id: b.id, title: b.title, author: b.author, cover: COVER(b.title), description: b.desc, tags: b.tags }; });\n  },\n  async hot() {\n    return BOOKS.map(function (b) { return { id: b.id, title: b.title, author: b.author, cover: COVER(b.title), description: b.desc, tags: b.tags }; });\n  },\n  async latest() { return this.hot(); },\n  async categories() { return [{ id: 'demo', name: '示例分类' }]; },\n  async category() { return this.hot(); },\n  async chapters(mangaId) {\n    const b = BOOKS.find(function (x) { return x.id === mangaId; }) || BOOKS[0];\n    const arr = [];\n    for (let i = 1; i <= b.chapters; i++) arr.push({ id: b.id + '-ch' + i, title: '第 ' + i + ' 话', number: i, date: '' });\n    return arr;\n  },\n  async pages(chapterId) {\n    return [1, 2, 3, 4].map(function (n) { return { url: PAGE(n) }; });\n  },\n};\n",
+  "config": {}
+}

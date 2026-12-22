@@ -2,6 +2,11 @@
 build/
 *.idsig
 
+# iOS 签名材料（不要入库）
+signing/
+*.p12
+*.mobileprovision
+
 # 依赖与日志
 node_modules/
 *.log

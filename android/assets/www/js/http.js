@@ -4,7 +4,18 @@
 
 import { toBase64 } from './core.js';
 
-export const ORIGIN = 'https://ngapp.local';
+function nativeOrigin() {
+  try {
+    if (typeof window !== 'undefined' && window.Native
+      && typeof window.Native.origin === 'string' && window.Native.origin) {
+      return window.Native.origin;
+    }
+  } catch (e) { /* ignore */ }
+  return 'https://ngapp.local';
+}
+
+// Android 壳为 https://ngapp.local；iOS 壳为自定义 scheme（ngapp://localhost）
+export const ORIGIN = nativeOrigin();
 
 export const NATIVE = typeof window !== 'undefined'
   && !!window.Native
