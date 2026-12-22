@@ -6,7 +6,7 @@ import {
   validatePlugin, NSFW_KEYWORDS,
 } from '../android/assets/www/js/core.js';
 import {
-  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch,
+  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch, STORAGE_KEY,
 } from '../android/assets/www/js/engine.js';
 
 let passed = 0;
@@ -209,6 +209,54 @@ await testAsync('拷贝漫画源：搜索 → 章节 → 图集', async () => {
   assert.equal(latest[0].title, '最新一本');
   const catList = await rt.category('maoxian', 1);
   assert.equal(catList[0].title, '最新一本');
+});
+
+await testAsync('拷贝漫画源：空壳线路不拦路（章节为空自动换线）', async () => {
+  const routes = {
+    'https://a.test': {
+      '/group/default/chapters': { code: 200, results: { list: [], total: 0, limit: 100, offset: 0 } },
+    },
+    'https://b.test': {
+      '/group/default/chapters': { code: 200, results: { list: [{ uuid: 'x1', name: '第1话' }], total: 1, limit: 100, offset: 0 } },
+    },
+  };
+  const ctx = {
+    config: { baseUrl: 'https://a.test,https://b.test' },
+    settings: {},
+    encode: encodeURIComponent,
+    pick: (o, p) => pick(o, p),
+    getJSON: async (url) => {
+      const host = Object.keys(routes).find((h) => url.startsWith(h + '/'));
+      if (!host) throw new Error('unexpected ' + url);
+      const path = Object.keys(routes[host]).find((p) => url.includes(p));
+      if (!path) throw new Error('unexpected ' + url);
+      return routes[host][path];
+    },
+    getText: async () => '',
+    log: () => {},
+  };
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga');
+  const rt = createRuntime(plugin, ctx);
+  const chs = await rt.chapters('p1', {});
+  assert.equal(chs.length, 1);
+  assert.equal(chs[0].title, '第1话');
+});
+
+test('内置源升级：旧默认线路替换，启用状态保留', () => {
+  const mem = {};
+  const storage = { get: (k) => mem[k], set: (k, v) => { mem[k] = v; } };
+  const oldPlugin = {
+    id: 'copymanga', name: '拷贝漫画', version: '1.3.0',
+    script: 'return { async chapters(){ return []; } };',
+    config: { baseUrl: 'https://www.manga2024.com,https://api.copymanga.fun,https://api.copy5000.com' },
+  };
+  storage.set(STORAGE_KEY, JSON.stringify({ copymanga: { plugin: oldPlugin, enabled: false, builtin: true } }));
+  const pm = new PluginManager({ storage });
+  const p = pm.get('copymanga');
+  assert.equal(p.version, '1.4.0');
+  assert.equal(p.enabled, false);
+  assert.ok(!String(p.config.baseUrl).includes('api.copymanga.fun'), '旧默认 baseUrl 应替换');
+  assert.ok(p.script.includes('2024manga.com'));
 });
 
 await testAsync('拷贝小说源：搜索 → 卷章 → 正文切片', async () => {

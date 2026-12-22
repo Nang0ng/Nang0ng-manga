@@ -28,14 +28,19 @@ import org.json.JSONObject;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.io.File;
+import java.io.FileInputStream;
 import java.io.FileOutputStream;
 import java.io.InputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
+import java.security.MessageDigest;
+import java.util.Arrays;
+import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
+import java.util.LinkedHashMap;
 import java.util.Map;
 
 /**
@@ -52,10 +57,41 @@ public class MainActivity extends Activity {
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
 
+    /* ------------------------- 代理缓存（磁盘 LRU + 内存 LRU） ------------------------- */
+    private static final long CACHE_TTL_IMAGE = 7L * 24 * 3600 * 1000; // 图片 7 天
+    private static final long CACHE_TTL_META = 2L * 60 * 1000;        // 接口 JSON / 文本 2 分钟
+    private static final long CACHE_MAX_BYTES = 180L * 1024 * 1024;
+    private static final int MEM_MAX_ENTRIES = 96;
+    private static final long MEM_MAX_BYTES = 24L * 1024 * 1024;
+    private static final int MEM_ENTRY_MAX = 512 * 1024;
+
+    private File proxyCacheDir;
+    private final Object cacheLock = new Object();
+    private final LinkedHashMap<String, MemEntry> memCache = new LinkedHashMap<String, MemEntry>(0, 0.75f, true);
+    private long memBytes = 0;
+    private int cacheWrites = 0;
+
+    private static final class MemEntry {
+        final String mime;
+        final String charset;
+        final byte[] data;
+        final long expires;
+
+        MemEntry(String mime, String charset, byte[] data, long expires) {
+            this.mime = mime == null ? "" : mime;
+            this.charset = charset == null ? "" : charset;
+            this.data = data;
+            this.expires = expires;
+        }
+    }
+
     @SuppressLint({"SetJavaScriptEnabled", "AddJavascriptInterface"})
     @Override
     protected void onCreate(Bundle savedInstanceState) {
         super.onCreate(savedInstanceState);
+
+        proxyCacheDir = new File(getCacheDir(), "proxy-cache");
+        if (!proxyCacheDir.exists()) proxyCacheDir.mkdirs();
 
         webView = new WebView(this);
         webView.setBackgroundColor(0xFF0E0E12);
@@ -247,7 +283,8 @@ public class MainActivity extends Activity {
 
     /**
      * 同源代理：
-     * https://ngapp.local/__proxy?u=<urlencoded target>&h=<urlencoded json headers>&m=GET|POST&b=<base64 body>
+     * https://ngapp.local/__proxy?u=<urlencoded target>&h=<urlencoded json headers>&m=GET|POST&b=<base64 body>&t=<timeout ms>
+     * 命中内存/磁盘缓存直接返回；图片缓存 7 天，接口 JSON 缓存 2 分钟；网络失败时回退旧缓存。
      */
     private WebResourceResponse proxy(Uri uri) {
         String target = uri.getQueryParameter("u");
@@ -257,22 +294,44 @@ public class MainActivity extends Activity {
         if (!target.startsWith("http://") && !target.startsWith("https://")) {
             return textResp(400, "text/plain", "bad url");
         }
+        String hjson = uri.getQueryParameter("h");
+        String method = "GET";
+        String m = uri.getQueryParameter("m");
+        if ("POST".equalsIgnoreCase(m)) method = "POST";
+        boolean cacheable = "GET".equals(method);
+        String key = sha1Hex(target + "\n" + (hjson == null ? "" : hjson) + "\n" + method);
+        long now = System.currentTimeMillis();
+
+        if (cacheable && key != null) {
+            MemEntry mem = memGet(key, now);
+            if (mem != null) return entryResp(mem, now);
+            MemEntry disk = diskGet(key, now, true);
+            if (disk != null) {
+                if (disk.data.length <= MEM_ENTRY_MAX) memPut(key, disk);
+                return entryResp(disk, now);
+            }
+        }
+
+        int timeout = 20000;
+        try {
+            String ts = uri.getQueryParameter("t");
+            if (ts != null && ts.length() > 0) timeout = Integer.parseInt(ts.trim());
+        } catch (Exception ignored) {
+        }
+        if (timeout < 3000) timeout = 3000;
+        if (timeout > 60000) timeout = 60000;
+
         HttpURLConnection conn = null;
         try {
-            String method = "GET";
-            String m = uri.getQueryParameter("m");
-            if ("POST".equalsIgnoreCase(m)) method = "POST";
-
             conn = (HttpURLConnection) new URL(target).openConnection();
             conn.setInstanceFollowRedirects(true);
-            conn.setConnectTimeout(15000);
-            conn.setReadTimeout(30000);
+            conn.setConnectTimeout(Math.min(timeout, 12000));
+            conn.setReadTimeout(timeout);
             conn.setRequestMethod(method);
             conn.setRequestProperty("User-Agent", UA);
             conn.setRequestProperty("Accept", "*/*");
             conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9,zh-TW;q=0.8");
 
-            String hjson = uri.getQueryParameter("h");
             if (hjson != null && !hjson.isEmpty()) {
                 JSONObject jh = new JSONObject(hjson);
                 Iterator<String> it = jh.keys();
@@ -297,14 +356,7 @@ public class MainActivity extends Activity {
 
             int status = conn.getResponseCode();
             InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            ByteArrayOutputStream bos = new ByteArrayOutputStream();
-            if (is != null) {
-                byte[] buf = new byte[8192];
-                int n;
-                while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
-                is.close();
-            }
-            byte[] data = bos.toByteArray();
+            byte[] data = is == null ? new byte[0] : readAll(is);
 
             String ct = conn.getContentType();
             String mime = "application/octet-stream";
@@ -321,10 +373,18 @@ public class MainActivity extends Activity {
                 }
             }
 
+            String upstreamCC = conn.getHeaderField("Cache-Control");
+            long ttl = status == 200 ? cacheTtl(mime, upstreamCC) : 0;
+            if (cacheable && key != null && ttl > 0) {
+                MemEntry e = new MemEntry(mime, charset, data, now + ttl);
+                diskPut(key, e);
+                if (data.length <= MEM_ENTRY_MAX) memPut(key, e);
+            }
+
             Map<String, String> rh = new HashMap<>();
             rh.put("Access-Control-Allow-Origin", "*");
-            String cc = conn.getHeaderField("Cache-Control");
-            if (cc != null) rh.put("Cache-Control", cc);
+            if (ttl > 0) rh.put("Cache-Control", "public, max-age=" + (ttl / 1000));
+            else if (upstreamCC != null) rh.put("Cache-Control", upstreamCC);
 
             String reason = conn.getResponseMessage();
             if (reason == null || reason.isEmpty()) reason = reasonOf(status);
@@ -332,9 +392,181 @@ public class MainActivity extends Activity {
             return new WebResourceResponse(mime, charset, status, reason,
                     rh, new ByteArrayInputStream(data));
         } catch (Exception e) {
+            if (cacheable && key != null) {
+                MemEntry stale = diskGet(key, now, false);
+                if (stale != null) {
+                    MemEntry fresh = new MemEntry(stale.mime, stale.charset, stale.data, now + 60 * 1000L);
+                    return entryResp(fresh, now);
+                }
+            }
             return textResp(502, "text/plain", "[proxy] " + e);
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    /* ------------------------------ 缓存实现 ------------------------------ */
+
+    private static byte[] readAll(InputStream is) throws java.io.IOException {
+        ByteArrayOutputStream bos = new ByteArrayOutputStream();
+        byte[] buf = new byte[8192];
+        int n;
+        while ((n = is.read(buf)) > 0) bos.write(buf, 0, n);
+        is.close();
+        return bos.toByteArray();
+    }
+
+    private static String sha1Hex(String s) {
+        try {
+            MessageDigest md = MessageDigest.getInstance("SHA-1");
+            byte[] d = md.digest(s.getBytes(StandardCharsets.UTF_8));
+            StringBuilder sb = new StringBuilder(d.length * 2);
+            for (byte b : d) {
+                int v = b & 0xff;
+                if (v < 16) sb.append('0');
+                sb.append(Integer.toHexString(v));
+            }
+            return sb.toString();
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private static long cacheTtl(String mime, String cc) {
+        String mm = mime == null ? "" : mime.toLowerCase();
+        if (cc != null && cc.toLowerCase().contains("no-store")) return 0;
+        long ttl = 0;
+        if (mm.startsWith("image/")) ttl = CACHE_TTL_IMAGE;
+        else if (mm.contains("json") || mm.startsWith("text/")) ttl = CACHE_TTL_META;
+        else return 0;
+        if (cc != null) {
+            String low = cc.toLowerCase();
+            int i = low.indexOf("max-age=");
+            if (i >= 0) {
+                int j = i + 8;
+                int k = j;
+                while (k < low.length() && Character.isDigit(low.charAt(k))) k++;
+                if (k > j) {
+                    try {
+                        long up = Long.parseLong(low.substring(j, k)) * 1000L;
+                        if (mm.startsWith("image/")) ttl = Math.max(ttl, up);
+                        else ttl = Math.min(ttl, Math.min(up, 10 * 60 * 1000L));
+                    } catch (Exception ignored) {
+                    }
+                }
+            }
+        }
+        return ttl;
+    }
+
+    private WebResourceResponse entryResp(MemEntry e, long now) {
+        Map<String, String> rh = new HashMap<>();
+        rh.put("Access-Control-Allow-Origin", "*");
+        rh.put("Cache-Control", "public, max-age=" + Math.max(0, (e.expires - now) / 1000));
+        String mime = e.mime.isEmpty() ? "application/octet-stream" : e.mime;
+        String charset = e.charset.isEmpty() ? "UTF-8" : e.charset;
+        return new WebResourceResponse(mime, charset, 200, "OK", rh, new ByteArrayInputStream(e.data));
+    }
+
+    private MemEntry memGet(String key, long now) {
+        synchronized (cacheLock) {
+            MemEntry e = memCache.get(key);
+            if (e == null) return null;
+            if (e.expires <= now) {
+                memCache.remove(key);
+                memBytes -= e.data.length;
+                return null;
+            }
+            return e;
+        }
+    }
+
+    private void memPut(String key, MemEntry e) {
+        synchronized (cacheLock) {
+            MemEntry old = memCache.put(key, e);
+            if (old != null) memBytes -= old.data.length;
+            memBytes += e.data.length;
+            Iterator<Map.Entry<String, MemEntry>> it = memCache.entrySet().iterator();
+            while ((memCache.size() > MEM_MAX_ENTRIES || memBytes > MEM_MAX_BYTES) && it.hasNext()) {
+                Map.Entry<String, MemEntry> ent = it.next();
+                memBytes -= ent.getValue().data.length;
+                it.remove();
+            }
+        }
+    }
+
+    private MemEntry diskGet(String key, long now, boolean freshOnly) {
+        try {
+            if (proxyCacheDir == null) return null;
+            File meta = new File(proxyCacheDir, key + ".meta");
+            File bin = new File(proxyCacheDir, key + ".bin");
+            if (!meta.exists() || !bin.exists()) return null;
+            String[] lines = new String(readAll(new FileInputStream(meta)), StandardCharsets.UTF_8).split("\n");
+            if (lines.length < 3) return null;
+            long exp = Long.parseLong(lines[2].trim());
+            if (freshOnly && exp <= now) return null;
+            byte[] data = readAll(new FileInputStream(bin));
+            long outExp = freshOnly ? exp : now + 60 * 1000L;
+            return new MemEntry(lines[0].trim(), lines[1].trim(), data, outExp);
+        } catch (Exception e) {
+            return null;
+        }
+    }
+
+    private void diskPut(String key, MemEntry e) {
+        if (proxyCacheDir == null || key == null) return;
+        File tmp = null;
+        File mtmp = null;
+        try {
+            if (!proxyCacheDir.exists()) proxyCacheDir.mkdirs();
+            long tid = Thread.currentThread().getId();
+            tmp = new File(proxyCacheDir, key + "." + tid + ".tmp");
+            FileOutputStream fos = new FileOutputStream(tmp);
+            fos.write(e.data);
+            fos.flush();
+            fos.close();
+            File bin = new File(proxyCacheDir, key + ".bin");
+            if (bin.exists()) bin.delete();
+            if (!tmp.renameTo(bin)) { tmp.delete(); return; }
+            bin.setLastModified(System.currentTimeMillis());
+
+            mtmp = new File(proxyCacheDir, key + "." + tid + ".mtmp");
+            FileOutputStream mf = new FileOutputStream(mtmp);
+            mf.write((e.mime + "\n" + e.charset + "\n" + e.expires + "\n").getBytes(StandardCharsets.UTF_8));
+            mf.flush();
+            mf.close();
+            File meta = new File(proxyCacheDir, key + ".meta");
+            if (meta.exists()) meta.delete();
+            if (!mtmp.renameTo(meta)) { mtmp.delete(); return; }
+        } catch (Exception ignored) {
+        } finally {
+            if (tmp != null && tmp.exists()) tmp.delete();
+            if (mtmp != null && mtmp.exists()) mtmp.delete();
+        }
+        cacheWrites++;
+        if (cacheWrites % 32 == 0) trimDiskCache();
+    }
+
+    private void trimDiskCache() {
+        try {
+            if (proxyCacheDir == null) return;
+            File[] files = proxyCacheDir.listFiles();
+            if (files == null) return;
+            long total = 0;
+            for (File f : files) total += f.length();
+            if (total <= CACHE_MAX_BYTES) return;
+            Arrays.sort(files, new Comparator<File>() {
+                public int compare(File a, File b) {
+                    return Long.compare(a.lastModified(), b.lastModified());
+                }
+            });
+            long limit = CACHE_MAX_BYTES * 2 / 3;
+            for (int i = 0; i < files.length && total > limit; i++) {
+                File f = files[i];
+                long len = f.length();
+                if (f.delete()) total -= len;
+            }
+        } catch (Exception ignored) {
         }
     }
 

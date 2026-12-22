@@ -17,7 +17,7 @@ const SETTINGS_KEY = 'ng.settings.v1';
 const SHELF_KEY = 'ng.shelf.v1';
 const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
-const VERSION = '1.0.0';
+const VERSION = '1.0.1';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -58,6 +58,62 @@ function saveSettings() { storage.set(SETTINGS_KEY, JSON.stringify(settings)); }
 function saveShelf() { storage.set(SHELF_KEY, JSON.stringify(shelf)); }
 function saveHistory() { storage.set(HISTORY_KEY, JSON.stringify(history)); }
 function saveMarks() { storage.set(MARKS_KEY, JSON.stringify(marks)); }
+
+/* --------------------------- 本地缓存（秒开 / 离线兜底） --------------------------- */
+
+const CHAP_CACHE_KEY = 'ng.cache.chapters.v1';
+const HOME_CACHE_KEY = 'ng.cache.home.v1';
+const CACHE_MAX_BOOKS = 30;
+const CACHE_MAX_HOME = 60;
+const CHAP_CACHE_TTL = 24 * 3600 * 1000;
+const HOME_CACHE_TTL = 30 * 60 * 1000;
+
+function loadCacheObj(key) {
+  const v = loadJSON(key, {});
+  return (v && typeof v === 'object' && !Array.isArray(v)) ? v : {};
+}
+
+function readChapterCache(key) {
+  try {
+    const all = loadCacheObj(CHAP_CACHE_KEY);
+    const rec = all[key];
+    if (!rec || !Array.isArray(rec.list)) return null;
+    if (Date.now() - (rec.ts || 0) > CHAP_CACHE_TTL) return null;
+    return rec.list;
+  } catch (e) { return null; }
+}
+
+function writeChapterCache(key, list) {
+  if (!Array.isArray(list) || !list.length) return;
+  try {
+    const all = loadCacheObj(CHAP_CACHE_KEY);
+    all[key] = { ts: Date.now(), list };
+    const keys = Object.keys(all);
+    if (keys.length > CACHE_MAX_BOOKS) {
+      keys.sort((a, b) => (all[a].ts || 0) - (all[b].ts || 0));
+      for (let i = 0; i < keys.length - CACHE_MAX_BOOKS; i++) delete all[keys[i]];
+    }
+    storage.set(CHAP_CACHE_KEY, JSON.stringify(all));
+  } catch (e) { /* ignore */ }
+}
+
+function readHomeCache(tab) {
+  try {
+    const all = loadCacheObj(HOME_CACHE_KEY);
+    const rec = all[tab];
+    if (!rec || !Array.isArray(rec.items)) return null;
+    if (Date.now() - (rec.ts || 0) > HOME_CACHE_TTL) return null;
+    return rec.items;
+  } catch (e) { return null; }
+}
+
+function writeHomeCache(tab, items) {
+  try {
+    const all = loadCacheObj(HOME_CACHE_KEY);
+    all[tab] = { ts: Date.now(), items: (items || []).slice(0, CACHE_MAX_HOME) };
+    storage.set(HOME_CACHE_KEY, JSON.stringify(all));
+  } catch (e) { /* ignore */ }
+}
 
 /* ------------------------------ 插件 ------------------------------ */
 
@@ -118,6 +174,11 @@ function makeContext(plugin) {
     proxy: (u, h) => HTTP.proxyUrl(u, h),
     config: plugin.config || {},
     settings,
+    store: {
+      get: (k) => storage.get(k),
+      set: (k, v) => storage.set(k, v),
+      del: (k) => { try { localStorage.removeItem(k); } catch (e) { /* ignore */ } },
+    },
     log: (...args) => console.log('[plugin:' + plugin.id + ']', ...args),
   };
 }
@@ -589,49 +650,63 @@ async function resumeEntry(entry, pageOverride) {
 /*                                 数据加载                                    */
 /* ========================================================================== */
 
-function staleError(prefix, list) {
-  const errs = list.filter((x) => x.error).map((x) => x.name + '：' + x.error);
-  return errs.length ? prefix + errs[0] : '';
-}
-
 async function loadHome(tab, more = false) {
   const h = state.home;
   if (h.loading) return;
   if (tab) h.tab = tab;
-  const page = more ? h.page + 1 : 1;
   if (more && h.noMore) { toast('没有更多了'); return; }
-  if (!more) { h.items = []; h.noMore = false; }
+  const page = more ? h.page + 1 : 1;
+  if (!more) {
+    // 先秒开上次的首页缓存（已有列表就保留旧内容，等刷新完成再替换）
+    if (!h.items.length) {
+      const cached = readHomeCache(h.tab);
+      if (cached && cached.length) h.items = cached;
+    }
+    h.noMore = false;
+  }
   h.loading = true;
   h.error = '';
   render();
   const sources = activeSources();
-  const results = await Promise.all(sources.map(async (p) => {
+  const fresh = [];
+  const seen = new Set(more ? h.items.map(bookKeyOf) : []);
+  const errs = [];
+  let added = 0;
+  // 每个来源一到就渲染，不等最慢的那个
+  await Promise.all(sources.map(async (p) => {
     try {
       const rt = getRuntime(p.id);
       const items = h.tab === 'latest' ? await rt.latest(page) : await rt.hot(page);
-      return { name: p.name, items: items || [] };
+      const mine = [];
+      for (const it of (items || [])) {
+        if (it.nsfw) continue; // 成人内容只进 R18 专区
+        const k = bookKeyOf(it);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        rememberBook(it);
+        fresh.push(it);
+        mine.push(it);
+      }
+      if (mine.length) {
+        added += mine.length;
+        if (more) h.items = h.items.concat(mine);
+        else if (!h.items.length) h.items = fresh.slice();
+        render();
+      }
     } catch (e) {
-      return { name: p.name, items: [], error: (e && e.message) || String(e) };
+      errs.push(p.name + '：' + ((e && e.message) || String(e)));
     }
   }));
-  const seen = new Set(h.items.map(bookKeyOf));
-  let added = 0;
-  for (const r of results) {
-    for (const it of r.items) {
-      if (it.nsfw) continue; // 成人内容只进 R18 专区
-      const k = bookKeyOf(it);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      rememberBook(it);
-      h.items.push(it);
-      added++;
-    }
+  if (!more) {
+    if (fresh.length) h.items = fresh;
+    else if (errs.length && !h.items.length) h.items = [];
   }
   h.page = page;
   h.loading = false;
-  const err = staleError('来源加载失败｜', results);
-  if (added === 0 && err) h.error = err;
+  const err = errs.length ? '来源加载失败｜' + errs[0] : '';
+  h.error = err;
   if (more && added === 0) h.noMore = true;
+  if (!more && h.items.length) writeHomeCache(h.tab, h.items);
   render();
 }
 
@@ -648,29 +723,29 @@ async function loadSearch(more = false) {
   s.searched = true;
   render();
   const sources = activeSources();
-  const results = await Promise.all(sources.map(async (p) => {
+  const seen = new Set(s.items.map(bookKeyOf));
+  const errs = [];
+  let added = 0;
+  await Promise.all(sources.map(async (p) => {
     try {
       const rt = getRuntime(p.id);
       const items = await rt.search(q, page);
-      return { name: p.name, items: items || [] };
+      let n = 0;
+      for (const it of (items || [])) {
+        if (it.nsfw && !settings.showR18) continue;
+        const k = bookKeyOf(it);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        rememberBook(it);
+        s.items.push(it);
+        n++;
+      }
+      if (n > 0) { added += n; render(); }
     } catch (e) {
-      return { name: p.name, items: [], error: (e && e.message) || String(e) };
+      errs.push(p.name + '：' + ((e && e.message) || String(e)));
     }
   }));
-  const seen = new Set(s.items.map(bookKeyOf));
-  let added = 0;
-  for (const r of results) {
-    if (r.error) s.errors.push(r.name + '：' + r.error);
-    for (const it of r.items) {
-      if (it.nsfw && !settings.showR18) continue;
-      const k = bookKeyOf(it);
-      if (seen.has(k)) continue;
-      seen.add(k);
-      rememberBook(it);
-      s.items.push(it);
-      added++;
-    }
-  }
+  s.errors = errs;
   s.page = page;
   s.loading = false;
   if (more && added === 0) s.noMore = true;
@@ -680,19 +755,25 @@ async function loadSearch(more = false) {
 
 async function openDetail(book, { silent = false } = {}) {
   rememberBook(book);
-  state.detail = { book, chapters: [], loading: true, error: '', sel: new Set() };
+  const key = bookKeyOf(book);
+  const cached = readChapterCache(key);
+  state.detail = { book, chapters: cached || [], loading: true, error: '', sel: new Set() };
   if (!silent) {
     state.nav.push({ view: state.view, params: state.params });
     state.view = 'detail';
-    state.params = { key: bookKeyOf(book) };
+    state.params = { key };
+    render();
+  } else {
     render();
   }
   try {
     const rt = getRuntime(book.sourceId);
     const chapters = await rt.chapters(book.id, book);
+    if (chapters && chapters.length) writeChapterCache(key, chapters);
     if (state.detail.book === book) {
       state.detail.chapters = chapters || [];
       state.detail.loading = false;
+      state.detail.error = '';
       render();
     }
     return chapters || [];
@@ -700,6 +781,10 @@ async function openDetail(book, { silent = false } = {}) {
     if (state.detail.book === book) {
       state.detail.loading = false;
       state.detail.error = (e && e.message) || String(e);
+      if (cached && cached.length) {
+        state.detail.chapters = cached;
+        toast('目录刷新失败，显示的是上次缓存', true);
+      }
       render();
     }
     return [];
@@ -1149,7 +1234,8 @@ function viewHome() {
       '<button class="btn" data-act="home-refresh">刷新</button>'
       + '<button class="btn" data-act="nav" data-view="store">看看源商店</button>');
   } else {
-    body = gridHtml(h.items)
+    body = (h.error ? '<div class="hint err">' + esc(h.error) + '</div>' : '')
+      + gridHtml(h.items)
       + (h.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="home-more">加载更多</button>');
   }
   return '<header class="topbar"><div class="brand">' + esc(APP_NAME) + '</div></header>'
@@ -1337,11 +1423,17 @@ function viewDetail() {
     : '';
 
   let chHtml = '';
-  if (d.loading) chHtml = skeleton('正在获取目录…');
-  else if (d.error) chHtml = emptyHtml('目录加载失败：' + d.error, '<button class="btn" data-act="detail-reload">重试</button>');
-  else if (!d.chapters.length) chHtml = emptyHtml('没有章节。');
-  else {
-    chHtml = d.chapters.map((c, i) => {
+  if (d.loading && !d.chapters.length) {
+    chHtml = skeleton('正在获取目录…');
+  } else if (d.error && !d.chapters.length) {
+    chHtml = emptyHtml('目录加载失败：' + d.error, '<button class="btn" data-act="detail-reload">重试</button>');
+  } else if (!d.chapters.length) {
+    chHtml = emptyHtml('没有章节。');
+  } else {
+    const refreshHint = d.loading
+      ? skeleton('目录来自本地缓存，正在刷新…')
+      : (d.error ? '<div class="hint err">刷新失败：' + esc(d.error) + '（显示上次缓存）</div>' : '');
+    chHtml = refreshHint + d.chapters.map((c, i) => {
       const sel = d.sel.has(i);
       return '<div class="ch-row' + (sel ? ' sel' : '') + '">'
         + '<button class="ch-box" data-act="ch-select" data-idx="' + i + '">' + (sel ? '✓' : '') + '</button>'

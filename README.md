@@ -4,7 +4,8 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.0.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.0/Nang0ng-manga-v1.0.0.apk)（约 315 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.0.apk`）
+- 安装包：[Nang0ng-manga-v1.0.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.1/Nang0ng-manga-v1.0.1.apk)（约 327 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.1.apk`）
+- 更新（v1.0.1）：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行、首页与目录本地缓存秒开、封面/图集原生代理磁盘缓存
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
 - iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.0>）
 - 开源协议：[MIT](LICENSE)
@@ -74,7 +75,7 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/Nang0ng-manga-v1.0.0.apk
+# 产物：dist/Nang0ng-manga-v1.0.1.apk
 ```
 
 构建脚本做了什么：
@@ -172,10 +173,11 @@ content(chapterId, chapter)-> 字符串 或 { text }
 
 ## 内置拷贝漫画来源说明
 
-`copymanga`（漫画）与 `copymanga.novel`（小说）插件解析拷贝漫画 v3 接口，`config.baseUrl` 可填多个域名（逗号分隔），按顺序尝试：
+`copymanga`（漫画）与 `copymanga.novel`（小说）插件解析拷贝漫画 v3 接口，`config.baseUrl` 可填多个域名（逗号分隔）。线路选择策略：记住上次最快的线路优先用；失败或接口返回空数据时并发竞速其余线路，取最快的有效响应。
 
-- 漫画：`https://www.manga2024.com,https://api.copymanga.fun,https://api.copy5000.com`
-- 小说：`https://api.copymanga.fun,https://api.copy5000.com`
+- 漫画（网页镜像，章节 / 详情 / 图集有数据）：`https://www.manga2024.com,https://api.2024manga.com,https://www.2024manga.com,https://www.manga2026.xyz,https://api.manga2026.xyz`
+- 小说（仅 API 域名提供）：`https://api.copy-manga.com,https://api.copymanga.fun,https://api.copy5000.com,https://api.mangacopy.com,https://mapi.copy20.com,https://api.copy202601.com`
+- 注意：`api.copymanga.fun`、`api.copy5000.com`、`api.mangacopy.com`、`api.copy-manga.com` 等 API 聚合站的章节接口返回 `code=200` 但 `total=0`（空列表），不能用来取漫画目录；插件已把「空结果」视为线路不可用并自动换线。
 
 接口详情（已在 `tests/live.mjs` 实测）：
 

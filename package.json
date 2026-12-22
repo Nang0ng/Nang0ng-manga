@@ -1,6 +1,6 @@
 {
   "name": "nangong-manga",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "private": true,
   "type": "module",
   "description": "南宫漫画 Android 客户端（WebView + 插件化来源 + 漫画/小说阅读）",

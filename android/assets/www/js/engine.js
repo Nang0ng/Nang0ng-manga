@@ -19,23 +19,161 @@ const H = {
   Referer: 'https://www.copy5000.com/',
   Origin: 'https://www.copy5000.com',
 };
-const FALLBACK = ['https://www.manga2024.com', 'https://api.copymanga.fun', 'https://api.copy5000.com'];
-let bases = (ctx.config && ctx.config.baseUrl ? String(ctx.config.baseUrl).split(/[\\s,]+/) : FALLBACK).filter(Boolean);
+// 可用线路（章节/详情只在网页镜像上有数据；api.* 聚合站只返回空章节，所以不再放进默认列表）
+const DEFAULT_BASES = [
+  'https://www.manga2024.com',
+  'https://api.2024manga.com',
+  'https://www.2024manga.com',
+  'https://www.manga2026.xyz',
+  'https://api.manga2026.xyz',
+];
 const LIMIT = 20;
+const ROAD_KEY = 'ng.roads.copymanga.v2';
+const BAD_MS = 60000;
 
-function clean(b) { return String(b).replace(/\\/+$/, ''); }
+function clean(b) { return String(b || '').trim().replace(/\\/+$/, ''); }
+function splitBases(raw) {
+  const out = [];
+  const push = function (s) { const v = clean(s); if (v && out.indexOf(v) < 0) out.push(v); };
+  String(raw || '').split(/[\\s,]+/).forEach(push);
+  return out;
+}
+const confBases = splitBases(ctx.config && ctx.config.baseUrl);
+const mainBases = confBases.length ? confBases : DEFAULT_BASES.slice();
+const backupBases = DEFAULT_BASES.filter(function (b) { return mainBases.indexOf(b) < 0; });
 
-async function api(path) {
-  let lastErr = null;
-  for (const b of bases) {
-    try {
-      const json = await ctx.getJSON(clean(b) + path, { headers: H, timeout: 20000 });
-      if (json && json.code === 200) return json;
-      if (json && json.code === 210) throw new Error(json.message || '接口受限');
-      lastErr = new Error((json && json.message) || '接口返回异常');
-    } catch (e) { lastErr = e; }
+const roads = (function () {
+  let st = null;
+  try {
+    if (ctx.store && ctx.store.get) {
+      const raw = ctx.store.get(ROAD_KEY);
+      if (raw) st = JSON.parse(raw);
+    }
+  } catch (e) { st = null; }
+  if (!st || typeof st !== 'object') st = {};
+  if (!st.ok || typeof st.ok !== 'object') st.ok = {};
+  if (!st.bad || typeof st.bad !== 'object') st.bad = {};
+  return st;
+})();
+
+let saveTimer = null;
+function persist() {
+  try {
+    if (!ctx.store || !ctx.store.set) return;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      saveTimer = null;
+      try { ctx.store.set(ROAD_KEY, JSON.stringify(roads)); } catch (e) { /* ignore */ }
+    }, 150);
+  } catch (e) { /* ignore */ }
+}
+function isBad(b) {
+  const t = roads.bad[b] || 0;
+  return !!t && (Date.now() - t) < BAD_MS;
+}
+function markOk(b, ms) {
+  roads.ok[b] = { ms: Math.max(1, Math.round(ms)), at: Date.now() };
+  if (roads.bad[b]) delete roads.bad[b];
+  persist();
+}
+function markBad(b) {
+  roads.bad[b] = Date.now();
+  persist();
+}
+function ordered() {
+  const list = mainBases.concat(backupBases);
+  return list.sort(function (a, b) {
+    const sa = (isBad(a) ? 1000000 : 0) + (roads.ok[a] ? roads.ok[a].ms : 50000);
+    const sb = (isBad(b) ? 1000000 : 0) + (roads.ok[b] ? roads.ok[b].ms : 50000);
+    return sa - sb;
+  });
+}
+
+async function callBase(b, path, opts) {
+  const t0 = Date.now();
+  let json = null;
+  try {
+    json = await ctx.getJSON(b + path, { headers: H, timeout: opts.timeout || 7000 });
+  } catch (e) {
+    markBad(b);
+    const err = (e && e.message) ? e : new Error(String(e));
+    err.road = b;
+    throw err;
   }
-  throw lastErr || new Error('拷贝漫画接口不可用');
+  const ms = Date.now() - t0;
+  if (!json || json.code !== 200) {
+    markBad(b);
+    const err = new Error((json && json.message) || '接口返回异常');
+    err.road = b;
+    throw err;
+  }
+  if (opts.expect && !opts.expect(json)) {
+    // 线路通但没这份数据（api.* 聚合站的章节接口就是 code=200 + total=0）
+    markBad(b);
+    const err = new Error(opts.emptyMsg || '接口返回空数据');
+    err.empty = true;
+    err.road = b;
+    throw err;
+  }
+  markOk(b, ms);
+  return json;
+}
+
+function race(list, path, opts) {
+  return new Promise(function (resolve, reject) {
+    if (!list.length) { reject(new Error('没有可用线路')); return; }
+    let left = list.length;
+    let lastErr = null;
+    for (let i = 0; i < list.length; i++) {
+      callBase(list[i], path, opts).then(function (json) {
+        resolve(json);
+      }, function (e) {
+        lastErr = e || lastErr;
+        left--;
+        if (left <= 0) reject(lastErr || new Error('接口不可用'));
+      });
+    }
+  });
+}
+
+// 先走上次最快的线路；失败/空结果就并发竞速其余线路，最快的有效响应直接返回
+function api(path, opts) {
+  opts = opts || {};
+  const list = ordered();
+  const first = list[0];
+  const headOk = !!(first && roads.ok[first] && !isBad(first) && roads.ok[first].ms < 8000);
+  if (headOk) {
+    return callBase(first, path, opts).catch(function () {
+      return race(list.slice(1), path, opts);
+    });
+  }
+  return race(list, path, opts);
+}
+
+function hasList(j) {
+  const r = (j && j.results) || {};
+  const arr = r.list || r.comics || [];
+  return Array.isArray(arr) && arr.length > 0;
+}
+function hasTheme(j) {
+  const r = (j && j.results) || {};
+  return !!((r.theme && r.theme.length) || (r.list && r.list.length));
+}
+async function mapLimit(list, max, fn) {
+  const out = new Array(list.length);
+  let idx = 0;
+  const n = Math.min(max, list.length);
+  const workers = [];
+  for (let w = 0; w < n; w++) {
+    workers.push((async function () {
+      while (idx < list.length) {
+        const i = idx++;
+        try { out[i] = await fn(list[i], i); } catch (e) { out[i] = null; }
+      }
+    })());
+  }
+  await Promise.all(workers);
+  return out;
 }
 
 function authors(v) {
@@ -63,54 +201,107 @@ function mapList(json, nested) {
   if (nested) arr = arr.map(function (x) { return x && x.comic ? x.comic : x; });
   return arr.map(mapComic).filter(function (x) { return x && x.id; });
 }
+
+// 章节分页：先取第一页拿 total，剩余页并发拉取（不再一页一页串行等）
 async function fetchAll(path) {
-  let out = [];
-  let offset = 0;
-  for (let i = 0; i < 20; i++) {
-    const json = await api(path + '&limit=100&offset=' + offset);
-    const r = (json && json.results) || {};
-    const list = (r.list || []);
-    out = out.concat(list);
-    const total = Number(r.total || 0);
-    offset = list.length ? offset + list.length : offset;
-    if (!list.length || (total > 0 && out.length >= total)) break;
-  }
+  const first = await api(path + '&limit=100&offset=0', {
+    expect: hasList, timeout: 8000, emptyMsg: '线路未返回章节（接口可能受限）',
+  });
+  const r0 = (first && first.results) || {};
+  let out = Array.isArray(r0.list) ? r0.list.slice() : [];
+  const total = Number(r0.total || 0);
+  let size = Number(r0.limit || 0) || 100;
+  if (out.length && out.length < size) size = out.length;
+  if (size < 1) size = 100;
+  const offsets = [];
+  for (let off = size; off < total && offsets.length < 40; off += size) offsets.push(off);
+  if (!offsets.length) return out;
+  const parts = await mapLimit(offsets, 3, async function (off) {
+    const j = await api(path + '&limit=100&offset=' + off, { timeout: 8000 });
+    return (j && j.results && Array.isArray(j.results.list)) ? j.results.list : [];
+  });
+  parts.forEach(function (arr) { if (arr && arr.length) out = out.concat(arr); });
   return out;
+}
+
+// 有些书不在 default 分组里：用 comic2 的 groups 兜底
+async function groupsChapters(pw) {
+  let json = null;
+  try {
+    json = await api('/api/v3/comic2/' + ctx.encode(pw) + '?platform=3', {
+      expect: function (j) { return !!(j.results && (j.results.groups || j.results.comic)); },
+      timeout: 8000,
+    });
+  } catch (e) { return { list: [], multi: false }; }
+  const groups = (json && json.results && json.results.groups) || {};
+  const keys = Object.keys(groups);
+  if (!keys.length) return { list: [], multi: false };
+  const out = [];
+  for (let i = 0; i < keys.length; i++) {
+    const g = groups[keys[i]] || {};
+    const path = String(g.path_word || keys[i]);
+    const label = keys.length > 1 ? String(g.name || g.path_word || keys[i]) : '';
+    try {
+      const list = await fetchAll('/api/v3/comic/' + ctx.encode(pw) + '/group/' + ctx.encode(path) + '/chapters?platform=3');
+      for (let k = 0; k < list.length; k++) {
+        if (label && list[k]) list[k]._group = label;
+        out.push(list[k]);
+      }
+    } catch (e) { /* 该分组为空/失败，继续下一个 */ }
+  }
+  return { list: out, multi: keys.length > 1 };
 }
 
 return {
   async search(keyword, page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/search/comic?platform=3&q=' + ctx.encode(String(keyword || '').trim()) + '&limit=' + LIMIT + '&offset=' + off);
+    const json = await api('/api/v3/search/comic?platform=3&q=' + ctx.encode(String(keyword || '').trim()) + '&limit=' + LIMIT + '&offset=' + off, { timeout: 7000 });
     return mapList(json);
   },
   async hot(page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/ranks?platform=3&date_type=day&type=1&limit=' + LIMIT + '&offset=' + off);
+    const json = await api('/api/v3/ranks?platform=3&date_type=day&type=1&limit=' + LIMIT + '&offset=' + off, { timeout: 7000 });
     return mapList(json, true);
   },
   async latest(page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/comics?platform=3&limit=' + LIMIT + '&offset=' + off + '&ordering=-datetime_updated');
+    const json = await api('/api/v3/comics?platform=3&limit=' + LIMIT + '&offset=' + off + '&ordering=-datetime_updated', { timeout: 7000 });
     return mapList(json);
   },
   async categories() {
     let json = null;
-    try { json = await api('/api/v3/theme/comic/count?platform=3&limit=100'); } catch (e) { json = null; }
-    if (!json) json = await api('/api/v3/h5/filterIndex/comic/tags?platform=3');
+    try {
+      json = await api('/api/v3/theme/comic/count?platform=3&limit=100', { expect: hasTheme, timeout: 7000 });
+    } catch (e) { json = null; }
+    if (!json) {
+      json = await api('/api/v3/h5/filterIndex/comic/tags?platform=3', { expect: hasTheme, timeout: 7000 });
+    }
     const themes = (json.results && (json.results.theme || json.results.list)) || [];
     return themes.map(function (t) { return { id: String(t.path_word || t.name), name: String(t.name || t.path_word) }; })
       .filter(function (t) { return t.id; });
   },
   async category(id, page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/comics?platform=3&limit=' + LIMIT + '&offset=' + off + '&theme=' + ctx.encode(String(id)) + '&ordering=-popular');
+    const json = await api('/api/v3/comics?platform=3&limit=' + LIMIT + '&offset=' + off + '&theme=' + ctx.encode(String(id)) + '&ordering=-popular', { timeout: 7000 });
     return mapList(json);
   },
   async chapters(mangaId) {
     const pw = String(mangaId || '');
-    let list = await fetchAll('/api/v3/comic/' + ctx.encode(pw) + '/group/default/chapters?platform=3');
-    if (list.length > 1) {
+    let list = [];
+    let multi = false;
+    let err = null;
+    try {
+      list = await fetchAll('/api/v3/comic/' + ctx.encode(pw) + '/group/default/chapters?platform=3');
+    } catch (e) { err = e; }
+    if (!list.length) {
+      const g = await groupsChapters(pw);
+      if (g.list.length) { list = g.list; multi = g.multi; err = null; }
+    }
+    if (!list.length) {
+      if (err) throw err;
+      throw new Error('目录为空：接口没有返回章节');
+    }
+    if (!multi && list.length > 1) {
       const num = function (c) {
         const m = /(\\d+(?:\\.\\d+)?)/.exec(String((c && c.name) || ''));
         return m ? Number(m[1]) : NaN;
@@ -121,9 +312,10 @@ return {
     }
     return list.map(function (c, i) {
       const cid = c.uuid || c.id || c.chapter_id || ('c' + i);
+      const name = String(c.name || ('第 ' + (i + 1) + ' 话'));
       return {
         id: pw + '::' + String(cid),
-        title: String(c.name || ('第 ' + (i + 1) + ' 话')),
+        title: c._group ? (c._group + ' · ' + name) : name,
         number: i + 1,
         date: String(c.datetime_created || c.created_at || ''),
       };
@@ -135,15 +327,30 @@ return {
     if (k < 0) throw new Error('章节标识异常');
     const pw = raw.slice(0, k);
     const cid = raw.slice(k + 2);
-    let json = null;
-    try { json = await api('/api/v3/comic/' + ctx.encode(pw) + '/chapter/' + ctx.encode(cid) + '?platform=3'); } catch (e) { json = null; }
-    let contents = (json && json.results && json.results.chapter && json.results.chapter.contents) || [];
+    const grab = function (j) {
+      const r = (j && j.results) || {};
+      const c = r.chapter || {};
+      const arr = c.contents || r.contents || [];
+      return Array.isArray(arr) ? arr : [];
+    };
+    const hasPages = function (j) { return grab(j).length > 0; };
+    let contents = [];
+    let err = null;
+    try {
+      const j1 = await api('/api/v3/comic/' + ctx.encode(pw) + '/chapter/' + ctx.encode(cid) + '?platform=3', {
+        expect: hasPages, timeout: 9000, emptyMsg: '线路未返回章节图片',
+      });
+      contents = grab(j1);
+    } catch (e) { err = e; }
     if (!contents.length) {
-      const json2 = await api('/api/v3/comic/' + ctx.encode(pw) + '/chapter2/' + ctx.encode(cid) + '?platform=3');
-      const results = (json2 && json2.results) || {};
-      const ch = results.chapter || {};
-      contents = ch.contents || results.contents || [];
+      try {
+        const j2 = await api('/api/v3/comic/' + ctx.encode(pw) + '/chapter2/' + ctx.encode(cid) + '?platform=3', {
+          expect: hasPages, timeout: 9000,
+        });
+        contents = grab(j2);
+      } catch (e) { if (!err) err = e; }
     }
+    if (!contents.length) throw err || new Error('没有拿到章节图片');
     return contents.map(function (p) { return { url: String(p.url || p), headers: H }; });
   },
 };
@@ -157,24 +364,136 @@ const H = {
   Referer: 'https://www.copy5000.com/',
   Origin: 'https://www.copy5000.com',
 };
-const FALLBACK = ['https://api.copymanga.fun', 'https://api.copy5000.com'];
-let bases = (ctx.config && ctx.config.baseUrl ? String(ctx.config.baseUrl).split(/[\\s,]+/) : FALLBACK).filter(Boolean);
+// 小说接口只在这些 API 域名上提供（manga2024 系网页站对 /books 一律 404）
+const DEFAULT_BASES = [
+  'https://api.copy-manga.com',
+  'https://api.copymanga.fun',
+  'https://api.copy5000.com',
+  'https://api.mangacopy.com',
+  'https://mapi.copy20.com',
+  'https://api.copy202601.com',
+];
 const LIMIT = 21;
+const ROAD_KEY = 'ng.roads.copymanga.novel.v2';
+const BAD_MS = 60000;
 
-function clean(b) { return String(b).replace(/\\/+$/, ''); }
-
-async function api(path) {
-  let lastErr = null;
-  for (const b of bases) {
-    try {
-      const json = await ctx.getJSON(clean(b) + path, { headers: H, timeout: 20000 });
-      if (json && json.code === 200) return json;
-      if (json && json.code === 210) throw new Error(json.message || '接口受限');
-      lastErr = new Error((json && json.message) || '接口返回异常');
-    } catch (e) { lastErr = e; }
-  }
-  throw lastErr || new Error('拷贝小说接口不可用');
+function clean(b) { return String(b || '').trim().replace(/\\/+$/, ''); }
+function splitBases(raw) {
+  const out = [];
+  const push = function (s) { const v = clean(s); if (v && out.indexOf(v) < 0) out.push(v); };
+  String(raw || '').split(/[\\s,]+/).forEach(push);
+  return out;
 }
+const confBases = splitBases(ctx.config && ctx.config.baseUrl);
+const mainBases = confBases.length ? confBases : DEFAULT_BASES.slice();
+const backupBases = DEFAULT_BASES.filter(function (b) { return mainBases.indexOf(b) < 0; });
+
+const roads = (function () {
+  let st = null;
+  try {
+    if (ctx.store && ctx.store.get) {
+      const raw = ctx.store.get(ROAD_KEY);
+      if (raw) st = JSON.parse(raw);
+    }
+  } catch (e) { st = null; }
+  if (!st || typeof st !== 'object') st = {};
+  if (!st.ok || typeof st.ok !== 'object') st.ok = {};
+  if (!st.bad || typeof st.bad !== 'object') st.bad = {};
+  return st;
+})();
+
+let saveTimer = null;
+function persist() {
+  try {
+    if (!ctx.store || !ctx.store.set) return;
+    if (saveTimer) clearTimeout(saveTimer);
+    saveTimer = setTimeout(function () {
+      saveTimer = null;
+      try { ctx.store.set(ROAD_KEY, JSON.stringify(roads)); } catch (e) { /* ignore */ }
+    }, 150);
+  } catch (e) { /* ignore */ }
+}
+function isBad(b) {
+  const t = roads.bad[b] || 0;
+  return !!t && (Date.now() - t) < BAD_MS;
+}
+function markOk(b, ms) {
+  roads.ok[b] = { ms: Math.max(1, Math.round(ms)), at: Date.now() };
+  if (roads.bad[b]) delete roads.bad[b];
+  persist();
+}
+function markBad(b) {
+  roads.bad[b] = Date.now();
+  persist();
+}
+function ordered() {
+  const list = mainBases.concat(backupBases);
+  return list.sort(function (a, b) {
+    const sa = (isBad(a) ? 1000000 : 0) + (roads.ok[a] ? roads.ok[a].ms : 50000);
+    const sb = (isBad(b) ? 1000000 : 0) + (roads.ok[b] ? roads.ok[b].ms : 50000);
+    return sa - sb;
+  });
+}
+
+async function callBase(b, path, opts) {
+  const t0 = Date.now();
+  let json = null;
+  try {
+    json = await ctx.getJSON(b + path, { headers: H, timeout: opts.timeout || 7000 });
+  } catch (e) {
+    markBad(b);
+    const err = (e && e.message) ? e : new Error(String(e));
+    err.road = b;
+    throw err;
+  }
+  const ms = Date.now() - t0;
+  if (!json || json.code !== 200) {
+    markBad(b);
+    const err = new Error((json && json.message) || '接口返回异常');
+    err.road = b;
+    throw err;
+  }
+  if (opts.expect && !opts.expect(json)) {
+    markBad(b);
+    const err = new Error(opts.emptyMsg || '接口返回空数据');
+    err.empty = true;
+    err.road = b;
+    throw err;
+  }
+  markOk(b, ms);
+  return json;
+}
+
+function race(list, path, opts) {
+  return new Promise(function (resolve, reject) {
+    if (!list.length) { reject(new Error('没有可用线路')); return; }
+    let left = list.length;
+    let lastErr = null;
+    for (let i = 0; i < list.length; i++) {
+      callBase(list[i], path, opts).then(function (json) {
+        resolve(json);
+      }, function (e) {
+        lastErr = e || lastErr;
+        left--;
+        if (left <= 0) reject(lastErr || new Error('接口不可用'));
+      });
+    }
+  });
+}
+
+function api(path, opts) {
+  opts = opts || {};
+  const list = ordered();
+  const first = list[0];
+  const headOk = !!(first && roads.ok[first] && !isBad(first) && roads.ok[first].ms < 8000);
+  if (headOk) {
+    return callBase(first, path, opts).catch(function () {
+      return race(list.slice(1), path, opts);
+    });
+  }
+  return race(list, path, opts);
+}
+
 function authors(v) {
   if (!Array.isArray(v)) return '';
   return v.map(function (x) { return x && (x.name || x); }).filter(Boolean).join(' / ');
@@ -198,7 +517,9 @@ const VOL_CACHE = {};
 async function volumeInfo(pw, volId) {
   const key = pw + '/' + volId;
   if (VOL_CACHE[key]) return VOL_CACHE[key];
-  const json = await api('/api/v3/book/' + ctx.encode(pw) + '/volume/' + ctx.encode(volId) + '?platform=3');
+  const json = await api('/api/v3/book/' + ctx.encode(pw) + '/volume/' + ctx.encode(volId) + '?platform=3', {
+    expect: function (j) { return !!(j.results && j.results.volume); }, timeout: 8000,
+  });
   const vol = (json.results && json.results.volume) || {};
   VOL_CACHE[key] = vol;
   return vol;
@@ -206,12 +527,16 @@ async function volumeInfo(pw, volId) {
 async function mapLimit(list, max, fn) {
   const out = new Array(list.length);
   let idx = 0;
-  const workers = new Array(Math.min(max, list.length)).fill(0).map(async function () {
-    while (idx < list.length) {
-      const i = idx++;
-      try { out[i] = await fn(list[i], i); } catch (e) { out[i] = null; }
-    }
-  });
+  const n = Math.min(max, list.length);
+  const workers = [];
+  for (let w = 0; w < n; w++) {
+    workers.push((async function () {
+      while (idx < list.length) {
+        const i = idx++;
+        try { out[i] = await fn(list[i], i); } catch (e) { out[i] = null; }
+      }
+    })());
+  }
   await Promise.all(workers);
   return out;
 }
@@ -219,24 +544,26 @@ async function mapLimit(list, max, fn) {
 return {
   async search(keyword, page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/search/books?platform=3&q=' + ctx.encode(String(keyword || '').trim()) + '&limit=' + LIMIT + '&offset=' + off);
+    const json = await api('/api/v3/search/books?platform=3&q=' + ctx.encode(String(keyword || '').trim()) + '&limit=' + LIMIT + '&offset=' + off, { timeout: 7000 });
     const list = ((json.results && json.results.list) || []);
     return list.map(mapBook).filter(function (x) { return x && x.id; });
   },
   async hot(page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/books?platform=3&limit=' + LIMIT + '&offset=' + off + '&ordering=-popular');
+    const json = await api('/api/v3/books?platform=3&limit=' + LIMIT + '&offset=' + off + '&ordering=-popular', { timeout: 7000 });
     const list = ((json.results && json.results.list) || []);
     return list.map(mapBook).filter(function (x) { return x && x.id; });
   },
   async latest(page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/books?platform=3&limit=' + LIMIT + '&offset=' + off + '&ordering=-datetime_updated');
+    const json = await api('/api/v3/books?platform=3&limit=' + LIMIT + '&offset=' + off + '&ordering=-datetime_updated', { timeout: 7000 });
     const list = ((json.results && json.results.list) || []);
     return list.map(mapBook).filter(function (x) { return x && x.id; });
   },
   async categories() {
-    const json = await api('/api/v3/h5/filter/book/tags?platform=3&limit=100');
+    const json = await api('/api/v3/h5/filter/book/tags?platform=3&limit=100', {
+      expect: function (j) { const r = j.results || {}; return !!(r.theme || r.list || r.tags); }, timeout: 7000,
+    });
     const r = (json && json.results) || {};
     let arr = r.theme || r.list || r.tags || [];
     if (arr && !Array.isArray(arr)) arr = Array.isArray(arr.list) ? arr.list : [];
@@ -245,13 +572,15 @@ return {
   },
   async category(id, page) {
     const off = (Math.max(1, page || 1) - 1) * LIMIT;
-    const json = await api('/api/v3/books?platform=3&limit=' + LIMIT + '&offset=' + off + '&theme=' + ctx.encode(String(id)) + '&ordering=-popular');
+    const json = await api('/api/v3/books?platform=3&limit=' + LIMIT + '&offset=' + off + '&theme=' + ctx.encode(String(id)) + '&ordering=-popular', { timeout: 7000 });
     const list = ((json.results && json.results.list) || []);
     return list.map(mapBook).filter(function (x) { return x && x.id; });
   },
   async chapters(bookId) {
     const pw = String(bookId || '');
-    const json = await api('/api/v3/book/' + ctx.encode(pw) + '/volumes?platform=3');
+    const json = await api('/api/v3/book/' + ctx.encode(pw) + '/volumes?platform=3', {
+      expect: function (j) { return !!(j.results && Array.isArray(j.results.list)); }, timeout: 8000,
+    });
     const vols = ((json.results && json.results.list) || []);
     const infos = await mapLimit(vols, 4, function (v) { return volumeInfo(pw, String(v.id)); });
     const out = [];
@@ -433,32 +762,32 @@ const BUILTINS = [
   {
     id: 'copymanga',
     name: '拷贝漫画',
-    version: '1.3.0',
+    version: '1.4.0',
     author: '南宫漫画',
-    description: '内置拷贝漫画源：搜索、热门榜、最新更新、题材分类、章节与图集。接口域名可在插件 config.baseUrl 中修改（多个用逗号分隔）。',
+    description: '内置拷贝漫画源：搜索、热门榜、最新更新、题材分类、章节与图集。多线路自动竞速 / 故障切换，章节并行分页。接口域名可在插件 config.baseUrl 中修改（多个用逗号分隔）。',
     homepage: 'https://www.copy5000.com',
     language: 'zh',
     kind: 'manga',
     nsfw: false,
     tags: ['漫画', '内置'],
     script: COPYMANGA_BASE,
-    config: { baseUrl: 'https://www.manga2024.com,https://api.copymanga.fun,https://api.copy5000.com' },
+    config: { baseUrl: 'https://www.manga2024.com,https://api.2024manga.com,https://www.2024manga.com,https://www.manga2026.xyz,https://api.manga2026.xyz' },
     builtin: true,
     enabled: true,
   },
   {
     id: 'copymanga.novel',
     name: '拷贝漫画 · 小说',
-    version: '1.1.0',
+    version: '1.2.0',
     author: '南宫漫画',
-    description: '拷贝漫画书库接口：搜索、热门、最新、题材分类、卷章节与正文（GBK 文本自动转码）。',
+    description: '拷贝漫画书库接口：搜索、热门、最新、题材分类、卷章节与正文（GBK 文本自动转码）。多线路自动竞速 / 故障切换。',
     homepage: 'https://www.copy5000.com',
     language: 'zh',
     kind: 'novel',
     nsfw: false,
     tags: ['小说', '内置'],
     script: COPYMANGA_NOVEL_SCRIPT,
-    config: { baseUrl: 'https://api.copymanga.fun,https://api.copy5000.com' },
+    config: { baseUrl: 'https://api.copy-manga.com,https://api.copymanga.fun,https://api.copy5000.com,https://api.mangacopy.com,https://mapi.copy20.com,https://api.copy202601.com' },
     builtin: true,
     enabled: true,
   },
@@ -546,6 +875,40 @@ export function builtinCatalog() {
 
 /* ------------------------------ 插件管理器 ------------------------------ */
 
+/** 旧版内置源的默认 baseUrl：命中这些值时升级会直接换成新版默认线路 */
+const LEGACY_DEFAULT_BASE_URL = {
+  copymanga: [
+    'https://www.manga2024.com,https://api.copymanga.fun,https://api.copy5000.com',
+    'https://www.manga2024.com',
+  ],
+  'copymanga.novel': [
+    'https://api.copymanga.fun,https://api.copy5000.com',
+    'https://api.copymanga.fun',
+  ],
+};
+
+function versionParts(v) {
+  return String(v || '0').split(/[^0-9]+/).filter((s) => s !== '').map((s) => Number(s));
+}
+
+export function isNewerVersion(a, b) {
+  const pa = versionParts(a);
+  const pb = versionParts(b);
+  const n = Math.max(pa.length, pb.length);
+  for (let i = 0; i < n; i++) {
+    const x = pa[i] || 0;
+    const y = pb[i] || 0;
+    if (x > y) return true;
+    if (x < y) return false;
+  }
+  return false;
+}
+
+function isLegacyBaseUrl(id, value) {
+  const list = LEGACY_DEFAULT_BASE_URL[id] || [];
+  return list.indexOf(String(value || '').trim()) >= 0;
+}
+
 export class PluginManager {
   constructor({ storage, builtins = builtinPlugins() }) {
     this.storage = storage;
@@ -575,8 +938,22 @@ export class PluginManager {
     }
     let changed = false;
     for (const b of this.builtins) {
-      if (!this.plugins.has(b.id)) {
+      const cur = this.plugins.get(b.id);
+      if (!cur) {
         this.plugins.set(b.id, { plugin: { ...b }, enabled: b.enabled !== false });
+        changed = true;
+        continue;
+      }
+      // 内置源升级：替换脚本与默认配置，保留启用状态与自定义配置
+      // （旧版默认 baseUrl 指向已失效/空壳的 api 站，直接换成新版默认线路）
+      if (cur.plugin.builtin && isNewerVersion(b.version, cur.plugin.version)) {
+        const cfg = { ...(b.config || {}) };
+        const oldCfg = cur.plugin.config || {};
+        for (const k of Object.keys(oldCfg)) {
+          if (k === 'baseUrl' && isLegacyBaseUrl(b.id, oldCfg[k])) continue;
+          cfg[k] = oldCfg[k];
+        }
+        this.plugins.set(b.id, { plugin: { ...b, config: cfg }, enabled: cur.enabled !== false });
         changed = true;
       }
     }

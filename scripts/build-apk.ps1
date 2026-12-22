@@ -31,8 +31,8 @@ $keystoreDir = Join-Path $proj 'keystore'
 $keystore = Join-Path $keystoreDir 'nangong.keystore'
 $ksPass = 'nangong123'
 $ksAlias = 'nangong'
-$versionName = '1.0.0'
-$versionCode = 1
+$versionName = '1.0.1'
+$versionCode = 2
 
 Write-Host "=== staging -> $stage ==="
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
@@ -62,8 +62,7 @@ Write-Host '[2/7] aapt2 link ...'
 $genDir = Join-Path $build 'gen'
 # 注意：这里不用 aapt2 的 -A，因为 Windows 版 aapt2 会把资产条目名写成反斜杠(assets\www\...)，WebView 找不到；
 # 资产改由下面的 jar 以正斜杠路径写入 APK。
-& $aapt2 link -o $baseApk -I $aj --manifest $manifest -R $resZip --java $genDir `
-    --min-sdk-version 26 --target-sdk-version 34 --version-code $versionCode --version-name $versionName --auto-add-overlay
+& $aapt2 link -o $baseApk -I $aj --manifest $manifest -R $resZip --java $genDir --min-sdk-version 26 --target-sdk-version 34 --version-code $versionCode --version-name $versionName --auto-add-overlay
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 Write-Host '[3/7] javac ...'

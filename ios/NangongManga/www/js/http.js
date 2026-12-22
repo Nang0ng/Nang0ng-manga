@@ -26,7 +26,7 @@ export const DEV_PROXY = typeof location !== 'undefined'
   && /^(127\.0\.0\.1|localhost|\[::1\])$/.test(location.hostname)
   && location.port === '8899';
 
-function buildProxyUrl(url, { headers, method = 'GET', body } = {}) {
+function buildProxyUrl(url, { headers, method = 'GET', body, timeout } = {}) {
   let u = ORIGIN + '/__proxy?u=' + encodeURIComponent(url);
   if (headers && Object.keys(headers).length) {
     u += '&h=' + encodeURIComponent(JSON.stringify(headers));
@@ -38,6 +38,7 @@ function buildProxyUrl(url, { headers, method = 'GET', body } = {}) {
     const bytes = typeof body === 'string' ? new TextEncoder().encode(body) : new Uint8Array(body);
     u += '&b=' + encodeURIComponent(toBase64(bytes));
   }
+  if (timeout) u += '&t=' + encodeURIComponent(String(Math.round(timeout)));
   return u;
 }
 
@@ -74,10 +75,20 @@ function decodeBytes(buffer, contentType) {
   return gbk !== null ? gbk : (utf8 || '');
 }
 
-function withTimeout(promise, ms) {
+function makeAbortController() {
+  try {
+    if (typeof AbortController !== 'undefined') return new AbortController();
+  } catch (e) { /* ignore */ }
+  return null;
+}
+
+function withTimeout(promise, ms, ctl) {
   if (!ms) return promise;
   return new Promise((resolve, reject) => {
-    const timer = setTimeout(() => reject(new Error('请求超时')), ms);
+    const timer = setTimeout(() => {
+      try { if (ctl) ctl.abort(); } catch (e) { /* ignore */ }
+      reject(new Error('请求超时'));
+    }, ms);
     promise.then(
       (v) => { clearTimeout(timer); resolve(v); },
       (e) => { clearTimeout(timer); reject(e); },
@@ -85,13 +96,16 @@ function withTimeout(promise, ms) {
   });
 }
 
-async function rawFetch(url, opts = {}) {
+async function rawFetch(url, opts = {}, signal) {
   const method = (opts.method || 'GET').toUpperCase();
   const init = { method, headers: opts.headers || {}, redirect: 'follow' };
+  if (signal) init.signal = signal;
   if (opts.body !== undefined && method !== 'GET' && method !== 'HEAD') init.body = opts.body;
 
   if (NATIVE) {
-    return fetch(buildProxyUrl(url, { headers: opts.headers, method, body: opts.body }), { method: 'GET' });
+    const proxyInit = { method: 'GET' };
+    if (signal) proxyInit.signal = signal;
+    return fetch(buildProxyUrl(url, { headers: opts.headers, method, body: opts.body, timeout: opts.timeout }), proxyInit);
   }
   if (DEV_PROXY) {
     const u = '/proxy?url=' + encodeURIComponent(url);
@@ -106,8 +120,9 @@ async function rawFetch(url, opts = {}) {
 
 export async function requestText(url, opts = {}) {
   const timeout = opts.timeout || 25000;
+  const ctl = makeAbortController();
   const run = (async () => {
-    const res = await rawFetch(url, opts);
+    const res = await rawFetch(url, opts, ctl ? ctl.signal : undefined);
     const buf = await res.arrayBuffer();
     if (!res.ok) {
       const txt = decodeBytes(buf, res.headers.get('content-type')).slice(0, 200);
@@ -115,17 +130,18 @@ export async function requestText(url, opts = {}) {
     }
     return decodeBytes(buf, res.headers.get('content-type'));
   })();
-  return withTimeout(run, timeout);
+  return withTimeout(run, timeout, ctl);
 }
 
 export async function requestBytes(url, opts = {}) {
   const timeout = opts.timeout || 40000;
+  const ctl = makeAbortController();
   const run = (async () => {
-    const res = await rawFetch(url, opts);
+    const res = await rawFetch(url, opts, ctl ? ctl.signal : undefined);
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     return new Uint8Array(await res.arrayBuffer());
   })();
-  return withTimeout(run, timeout);
+  return withTimeout(run, timeout, ctl);
 }
 
 export async function requestJSON(url, opts = {}) {
