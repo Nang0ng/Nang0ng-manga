@@ -17,7 +17,7 @@ struct WebViewContainer: UIViewRepresentable {
         config.setURLSchemeHandler(schemeHandler, forURLScheme: AppSchemeHandler.scheme)
 
         let controller = WKUserContentController()
-        controller.add(coordinator.bridge, contentWorld: .page, name: NativeBridge.messageName)
+        controller.addScriptMessageHandler(coordinator.bridge, contentWorld: .page, name: NativeBridge.messageName)
         controller.addUserScript(NativeBridge.userScript)
         config.userContentController = controller
 
