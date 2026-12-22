@@ -3,5 +3,6 @@
 *.jpg binary
 *.jpeg binary
 *.apk binary
+*.ipa binary
 *.keystore binary
 *.idsig binary

@@ -6,6 +6,7 @@
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
 - 安装包：[Nang0ng-manga-v1.0.0.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.0/Nang0ng-manga-v1.0.0.apk)（约 315 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.0.apk`）
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
+- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出）
 - 开源协议：[MIT](LICENSE)
 - 桌面名称 / 图标：`Nang0ng-manga-v1.0.0`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
