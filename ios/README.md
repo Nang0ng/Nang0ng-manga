@@ -7,6 +7,10 @@
 - Bundle ID：默认 `com.nangong.manga.ios`（可在 Xcode 或命令行改成自己的）
 - 版本：1.0.0（build 1），显示名「南宫漫画」，图标沿用品牌头像
 
+![iOS 模拟器截图](docs/simulator-home.png)
+
+> 上图为 GitHub Actions 在 iOS 模拟器上启动 App 后的截图（首页、远端封面经 `ngapp://localhost/__proxy` 成功加载）。
+
 ## 壳的实现（对照 Android）
 
 | 能力 | Android | iOS |
@@ -100,6 +104,7 @@ chmod +x scripts/build-ios.sh
 | `IOS_P12_PASSWORD` | `.p12` 的导出密码 |
 | `IOS_PROFILE_BASE64` | `.mobileprovision` 描述文件的 Base64 |
 
+- 工作流每次还会在 iOS 模拟器上编译、安装、启动 App，15 秒后截图并上传 `simulator-home-screenshot` 产物，作为壳与同源代理的冒烟检查
 - 工作流会从描述文件里读取 UUID、Team ID 和 `application-identifier`；Bundle ID 取 `application-identifier` 去掉 Team 前缀后的部分，通配符描述文件则回退到默认 `com.nangong.manga.ios`
 - 手动触发时的 `export_method` 可选 `development` / `ad-hoc` / `app-store-connect`，需与描述文件类型匹配
 - `.p12` 需为 Apple Development 或 Apple Distribution 证书（含私钥）；描述文件的设备列表里要包含目标 iPhone（development / ad-hoc 时）

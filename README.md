@@ -96,7 +96,7 @@ iOS 16.4+ 的独立工程在 `ios/`：SwiftUI + WKWebView 壳，`WKURLSchemeHand
 - macOS 命令行：`ios/scripts/build-ios.sh --team <TEAM_ID>`（自动签名）或直接运行产出未签名 IPA
 - GitHub Actions `iOS Build`：默认产出未签名 IPA；配置 `IOS_P12_BASE64` / `IOS_P12_PASSWORD` / `IOS_PROFILE_BASE64` 后产出已签名 IPA
 
-Windows 上可用 Sideloadly（Apple ID 签名）或 `ios/scripts/resign-ipa.ps1`（zsign + 自己的 p12 / mobileprovision）重签。完整说明见 [ios/README.md](ios/README.md)。
+Windows 上可用 Sideloadly（Apple ID 签名）或 `ios/scripts/resign-ipa.ps1`（zsign + 自己的 p12 / mobileprovision）重签。完整说明见 [ios/README.md](ios/README.md)，模拟器运行截图见 [ios/docs/simulator-home.png](ios/docs/simulator-home.png)。
 
 ## 测试
 
