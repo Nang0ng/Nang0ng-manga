@@ -175,3 +175,33 @@ jobs:
           name: NangongManga-iOS-signed
           path: build/Nang0ng-manga-ios-v1.0.0-signed.ipa
           if-no-files-found: error
+
+      - name: Simulator smoke test
+        run: |
+          set -euo pipefail
+          UDID="$(xcrun simctl list devices available -j | python3 -c 'import json,sys; d=json.load(sys.stdin)["devices"]; ds=[x for v in d.values() for x in v if x.get("isAvailable")]; ip=[x for x in ds if "iPhone" in x.get("name","")]; print(sorted(ip, key=lambda x: x["name"])[-1]["udid"])')"
+          echo "Simulator UDID: $UDID"
+          xcrun simctl boot "$UDID" || true
+          xcrun simctl bootstatus "$UDID" -b
+          xcodebuild \
+            -project ios/NangongManga.xcodeproj \
+            -scheme NangongManga \
+            -configuration Debug \
+            -sdk iphonesimulator \
+            -destination "id=$UDID" \
+            -derivedDataPath build/SimDerivedData \
+            build
+          APP="$(find build/SimDerivedData/Build/Products/Debug-iphonesimulator -maxdepth 1 -name 'NangongManga.app' | head -n 1)"
+          xcrun simctl install "$UDID" "$APP"
+          xcrun simctl launch "$UDID" com.nangong.manga.ios
+          sleep 15
+          xcrun simctl io "$UDID" screenshot build/simulator-home.png
+          ls -lh build/simulator-home.png
+
+      - name: Upload simulator screenshot
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: simulator-home-screenshot
+          path: build/simulator-home.png
+          if-no-files-found: ignore
