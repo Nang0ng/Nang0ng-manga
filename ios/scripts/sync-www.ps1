@@ -1,4 +1,4 @@
-# 把共享前端资源 android/assets/www 同步到 iOS 工程的 Bundle 资源目录。
+﻿# 把共享前端资源 android/assets/www 同步到 iOS 工程的 Bundle 资源目录。
 $ErrorActionPreference = 'Stop'
 
 $iosDir = Split-Path -Parent $PSScriptRoot

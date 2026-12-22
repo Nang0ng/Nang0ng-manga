@@ -1,4 +1,4 @@
-# Windows 上用 zsign 重签未签名 IPA（需要自己的 .p12 证书 + .mobileprovision 描述文件）。
+﻿# Windows 上用 zsign 重签未签名 IPA（需要自己的 .p12 证书 + .mobileprovision 描述文件）。
 # 例：
 #   .\resign-ipa.ps1 -Ipa .\Nang0ng-manga-ios-v1.0.0-unsigned.ipa `
 #       -P12 .\AppleDevelopment.p12 -P12Password 'your-password' `
