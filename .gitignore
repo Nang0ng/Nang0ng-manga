@@ -1,0 +1,14 @@
+# 构建中间产物
+build/
+*.idsig
+
+# 依赖与日志
+node_modules/
+*.log
+npm-debug.log*
+
+# 编辑器 / 系统杂项
+.vscode/
+.idea/
+.DS_Store
+Thumbs.db

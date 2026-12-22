@@ -1,0 +1,15 @@
+{
+  "name": "nangong-manga",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "description": "南宫漫画 Android 客户端（WebView + 插件化来源 + 漫画/小说阅读）",
+  "license": "MIT",
+  "scripts": {
+    "test": "node tests/run.mjs",
+    "test:live": "node tests/live.mjs",
+    "test:ui": "node tests/ui-smoke.mjs",
+    "export:builtins": "node tools/export-builtins.mjs",
+    "build:apk": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1"
+  }
+}

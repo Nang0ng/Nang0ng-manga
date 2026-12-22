@@ -1,0 +1,258 @@
+// 南宫漫画 / 核心与插件运行时测试（不依赖浏览器）
+import assert from 'node:assert/strict';
+import {
+  pick, zipStore, decodeAny, encodeShareCode, normalizePlugin, serializePlugin,
+  classifyNsfw, isNsfwText, sanitizeFilename, humanSize, crc32, toBase64, fromBase64,
+  validatePlugin, NSFW_KEYWORDS,
+} from '../android/assets/www/js/core.js';
+import {
+  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch,
+} from '../android/assets/www/js/engine.js';
+
+let passed = 0;
+let failed = 0;
+function test(name, fn) {
+  try {
+    fn();
+    passed++;
+    console.log('  ok   ' + name);
+  } catch (e) {
+    failed++;
+    console.log('  FAIL ' + name + ' :: ' + (e && e.message));
+  }
+}
+async function testAsync(name, fn) {
+  try {
+    await fn();
+    passed++;
+    console.log('  ok   ' + name);
+  } catch (e) {
+    failed++;
+    console.log('  FAIL ' + name + ' :: ' + (e && e.message));
+  }
+}
+
+console.log('== core ==');
+
+test('pick 点路径与通配', () => {
+  const o = { a: { b: [{ c: 1 }, { c: 2 }] } };
+  assert.equal(pick(o, 'a.b[0].c'), 1);
+  assert.deepEqual(pick(o, 'a.b[*].c'), [1, 2]);
+  assert.equal(pick(o, 'a.x.y'), undefined);
+});
+
+test('插件规范化与分享码往返', () => {
+  const p = {
+    id: 'demo.one', name: '演示一', version: '1.0.0', kind: 'novel', nsfw: false,
+    script: 'return { async search(){ return []; } };', config: { baseUrl: 'https://x' },
+  };
+  const r = normalizePlugin(p);
+  assert.equal(r.ok, true);
+  assert.equal(r.plugin.kind, 'novel');
+  const code = encodeShareCode(r.plugin);
+  assert.ok(code.startsWith('MH1.'));
+  const back = decodeAny(code);
+  assert.equal(back.ok, true);
+  assert.equal(back.plugins[0].id, 'demo.one');
+  assert.equal(back.plugins[0].kind, 'novel');
+  const json = serializePlugin(back.plugins[0]);
+  assert.ok(json.includes('"schema": "mangahub.plugin/1"'));
+});
+
+test('非法插件被拒绝', () => {
+  assert.equal(validatePlugin('not json').ok, false);
+  assert.equal(validatePlugin({ id: 'x', name: 'x', script: '' }).ok, false);
+  assert.equal(validatePlugin({ id: 'bad id', name: 'x', script: 'return {};' }).ok, false);
+});
+
+test('成人内容自动分类', () => {
+  assert.equal(classifyNsfw({ title: 'R18 特辑', tags: [], description: '' }), true);
+  assert.equal(classifyNsfw({ title: '普通冒险故事', tags: ['冒险'], description: '少年热血' }), false);
+  assert.equal(isNsfwText('Bleach 死神'), false, 'bleach 不应误判');
+  assert.equal(isNsfwText('Avatar 阿凡达'), false, 'avatar 不应误判');
+  assert.equal(isNsfwText('海贼王'), false);
+  assert.equal(isNsfwText('18禁 同人本'), true);
+  assert.ok(NSFW_KEYWORDS.length > 10);
+});
+
+test('ZIP store 基本结构', () => {
+  const bytes = zipStore([{ name: 'a.txt', data: 'hello' }, { name: '中文.txt', data: '世界' }]);
+  assert.equal(bytes[0], 0x50);
+  assert.equal(bytes[1], 0x4b);
+  assert.equal(bytes[2], 0x03);
+  assert.equal(bytes[3], 0x04);
+  assert.ok(bytes.length > 60);
+  // EOCD 入口数量
+  const dv = new DataView(bytes.buffer, bytes.length - 22, 22);
+  assert.equal(dv.getUint32(0, true), 0x06054b50);
+  assert.equal(dv.getUint16(10, true), 2);
+});
+
+test('CRC32 与 base64', () => {
+  assert.equal(crc32(new TextEncoder().encode('123456789')), 0xcbf43926);
+  const b = new TextEncoder().encode('南宫漫画');
+  assert.deepEqual(fromBase64(toBase64(b)), b);
+});
+
+test('sanitizeFilename 与 humanSize', () => {
+  assert.equal(sanitizeFilename('a/b/c:d?.jpg'), 'a_b_c_d_.jpg');
+  assert.equal(humanSize(2048), '2.0 KB');
+});
+
+console.log('== plugins ==');
+
+test('内置插件全部通过校验', () => {
+  const list = builtinPlugins();
+  assert.ok(list.length >= 5);
+  for (const p of list) {
+    assert.ok(p.id && p.name && p.script.length > 10);
+    assert.ok(p.kind === 'manga' || p.kind === 'novel');
+  }
+  const cat = builtinCatalog();
+  assert.ok(cat.find((x) => x.id === 'copymanga'));
+  assert.ok(cat.find((x) => x.id === 'copymanga.novel'));
+});
+
+test('PluginManager 安装 / 停用 / 分享码', () => {
+  const mem = {};
+  const storage = { get: (k) => mem[k], set: (k, v) => { mem[k] = v; } };
+  const pm = new PluginManager({ storage });
+  assert.ok(pm.get('copymanga'));
+  assert.equal(pm.setEnabled('copymanga', false), true);
+  assert.equal(pm.get('copymanga').enabled, false);
+  const code = pm.shareCode('copymanga');
+  const res = pm.importText(code);
+  assert.equal(res.ok, true);
+  assert.ok(res.replaced.includes('copymanga'));
+});
+
+test('normalizeChapters 保留 extra', () => {
+  const list = normalizeChapters([{ id: 'c1', title: 't', number: 1, extra: { start: 0, end: 10 } }]);
+  assert.deepEqual(list[0].extra, { start: 0, end: 10 });
+});
+
+test('normalizeSearch 计算 nsfw 与来源', () => {
+  const out = normalizeSearch([{ id: '1', title: 'R18 合集' }], { id: 's', name: 'S', kind: 'manga' });
+  assert.equal(out[0].nsfw, true);
+  assert.equal(out[0].sourceId, 's');
+});
+
+const ctxFactory = (routes) => {
+  const calls = [];
+  const getJSON = async (url, opts) => {
+    calls.push(url);
+    const key = Object.keys(routes).find((r) => url.includes(r));
+    if (!key) throw new Error('未 mock 的请求：' + url);
+    const v = routes[key];
+    return typeof v === 'function' ? v(url, opts) : v;
+  };
+  const getText = async (url, opts) => {
+    calls.push(url);
+    const key = Object.keys(routes).find((r) => url.includes(r));
+    if (!key) throw new Error('未 mock 的请求：' + url);
+    const v = routes[key];
+    return typeof v === 'function' ? v(url, opts) : v;
+  };
+  return {
+    calls,
+    ctx: {
+      config: { baseUrl: 'https://mock.test' },
+      settings: {},
+      encode: encodeURIComponent,
+      pick: (o, p) => pick(o, p),
+      getJSON,
+      getText,
+      get: async (url, opts) => getText(url, opts),
+      log: () => {},
+    },
+  };
+};
+
+await testAsync('拷贝漫画源：搜索 → 章节 → 图集', async () => {
+  const { ctx, calls } = ctxFactory({
+    '/api/v3/search/comic': { code: 200, results: { list: [
+      { name: '海贼王', path_word: 'p1', cover: 'https://img/c.jpg', author: [{ name: '尾田' }], theme: [{ name: '冒险' }] },
+    ] } },
+    '/group/default/chapters': { code: 200, results: { list: [
+      { uuid: 'u1', name: '第1话' }, { uuid: 'u2', name: '第2话' }, { uuid: 'u10', name: '第10话' },
+    ], total: 3 } },
+    '/chapter2/u1': { code: 200, results: { chapter: { contents: [{ url: 'https://img/1.jpg' }, { url: 'https://img/2.jpg' }] } } },
+    '/comic/p1/chapter/u1': { code: 200, results: { chapter: { contents: [{ url: 'https://img/1.jpg' }, { url: 'https://img/2.jpg' }] } } },
+    '/h5/filterIndex/comic/tags': { code: 200, results: { theme: [{ name: '冒险', path_word: 'maoxian' }, { name: 'R18 精选', path_word: 'r18' }] } },
+    '/theme/comic/count': { code: 200, results: { list: [{ name: '冒险', path_word: 'maoxian' }, { name: 'R18 精选', path_word: 'r18' }] } },
+    '/ranks': { code: 200, results: { list: [{ comic: { name: '热门一本', path_word: 'hot1', cover: '', author: [] } }] } },
+    '/comics': { code: 200, results: { list: [{ name: '最新一本', path_word: 'new1', cover: '', author: [] }] } },
+  });
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga');
+  const rt = createRuntime(plugin, ctx);
+  const list = await rt.search('海贼', 1);
+  assert.equal(list.length, 1);
+  assert.equal(list[0].title, '海贼王');
+  assert.equal(list[0].author, '尾田');
+  assert.deepEqual(list[0].tags, ['冒险']);
+  assert.equal(list[0].kind, 'manga');
+  const chs = await rt.chapters('p1', list[0]);
+  assert.equal(chs.length, 3);
+  assert.equal(chs[0].title, '第1话');
+  assert.ok(chs[0].id.startsWith('p1::'));
+  const pages = await rt.pages(chs[0].id, chs[0]);
+  assert.equal(pages.length, 2);
+  assert.equal(pages[0].url, 'https://img/1.jpg');
+  assert.ok(pages[0].headers.platform === '3');
+  assert.ok(calls.some((u) => u.includes('/api/v3/comic/p1/chapter/u1')));
+  const cats = await rt.categories();
+  assert.equal(cats.length, 2);
+  assert.equal(cats[1].nsfw, true, 'R18 标签自动归入成人分类');
+  const hot = await rt.hot(1);
+  assert.equal(hot[0].title, '热门一本');
+  const latest = await rt.latest(1);
+  assert.equal(latest[0].title, '最新一本');
+  const catList = await rt.category('maoxian', 1);
+  assert.equal(catList[0].title, '最新一本');
+});
+
+await testAsync('拷贝小说源：搜索 → 卷章 → 正文切片', async () => {
+  const txt = ['第一卷 开始', '第一章 序', '内容一', '第二章 续', '内容二', '内容三'].join('\n');
+  const { ctx } = ctxFactory({
+    '/api/v3/search/books': { code: 200, results: { list: [
+      { name: '测试小说', path_word: 'b1', cover: 'https://img/b.jpg', author: [{ name: '作者' }], theme: [{ name: '奇幻' }] },
+    ] } },
+    '/api/v3/book/b1/volumes': { code: 200, results: { list: [{ id: 'v1', name: '第一卷' }] } },
+    '/api/v3/book/b1/volume/v1': { code: 200, results: { volume: {
+      name: '第一卷', txt_addr: 'https://txt/b1.txt', txt_encoding: 'GBK',
+      contents: [
+        { name: ' 第一章 序 ', start_lines: 1, end_lines: 3 },
+        { name: ' 第二章 续 ', start_lines: 3, end_lines: 6 },
+      ],
+    } } },
+    'https://txt/b1.txt': txt,
+  });
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga.novel');
+  const rt = createRuntime(plugin, ctx);
+  const list = await rt.search('测试', 1);
+  assert.equal(list[0].kind, 'novel');
+  const chs = await rt.chapters('b1', list[0]);
+  assert.equal(chs.length, 2);
+  assert.ok(chs[0].title.includes('第一卷'));
+  assert.deepEqual(chs[0].extra, { txt: 'https://txt/b1.txt', enc: 'GBK', start: 1, end: 3, vid: 'v1' });
+  const content = await rt.content(chs[0].id, chs[0]);
+  assert.equal(content, '第一章 序\n内容一');
+  const content2 = await rt.content(chs[1].id, chs[1]);
+  assert.equal(content2, '第二章 续\n内容二\n内容三');
+});
+
+await testAsync('离线示例源可用', async () => {
+  const plugin = builtinPlugins().find((p) => p.id === 'demo.offline');
+  const rt = createRuntime(plugin, { config: {}, settings: {}, encode: encodeURIComponent, pick, getJSON: async () => ({}), getText: async () => '' });
+  const list = await rt.search('', 1);
+  assert.equal(list.length, 2);
+  const chs = await rt.chapters(list[0].id, list[0]);
+  assert.equal(chs.length, 3);
+  const pages = await rt.pages(chs[0].id, chs[0]);
+  assert.equal(pages.length, 4);
+  assert.ok(pages[0].url.startsWith('data:image/svg+xml'));
+});
+
+console.log('');
+console.log(`结果：${passed} 通过，${failed} 失败`);
+process.exit(failed ? 1 : 0);
