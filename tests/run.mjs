@@ -242,6 +242,66 @@ await testAsync('拷贝漫画源：空壳线路不拦路（章节为空自动换
   assert.equal(chs[0].title, '第1话');
 });
 
+await testAsync('拷贝漫画源：同名请求合并 + 短缓存命中', async () => {
+  let hits = 0;
+  const { ctx } = ctxFactory({
+    '/api/v3/search/comic': async () => {
+      hits++;
+      await new Promise((r) => setTimeout(r, 30));
+      return { code: 200, results: { list: [{ name: '缓存本', path_word: 'c1' }] } };
+    },
+  });
+  ctx.config.baseUrl = 'https://mock.test,https://www.manga2024.com,https://api.2024manga.com,https://www.2024manga.com,https://www.manga2026.xyz,https://api.manga2026.xyz';
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga');
+  const rt = createRuntime(plugin, ctx);
+  const [a, b] = await Promise.all([rt.search('缓存', 1), rt.search('缓存', 1)]);
+  assert.equal(a[0].title, '缓存本');
+  assert.equal(b[0].title, '缓存本');
+  const c = await rt.search('缓存', 1);
+  assert.equal(c.length, 1);
+  // 每条线路各打一次，但并发两次 + 后续一次都命中合并/缓存，不再多发请求
+  assert.equal(hits, 6, '并发合并后请求数应为线路数（6），实际 ' + hits);
+});
+
+await testAsync('拷贝漫画源：粘性线路变慢时对冲换线（≈800ms 而不是等满超时）', async () => {
+  let slowCalls = 0;
+  let fastCalls = 0;
+  const okSlow = { code: 200, results: { list: [{ name: '慢线路', path_word: 's1' }] } };
+  const okFast = { code: 200, results: { list: [{ name: '快线路', path_word: 'f1' }] } };
+  const ctx = {
+    config: { baseUrl: 'https://slow.test,https://fast.test' },
+    settings: {},
+    encode: encodeURIComponent,
+    pick: (o, p) => pick(o, p),
+    getJSON: async (url) => {
+      if (url.startsWith('https://slow.test/')) {
+        slowCalls++;
+        if (slowCalls === 1) return okSlow;
+        await new Promise((r) => setTimeout(r, 5000));
+        return okSlow;
+      }
+      if (url.startsWith('https://fast.test/')) {
+        fastCalls++;
+        if (fastCalls === 1) throw new Error('首次故障');
+        await new Promise((r) => setTimeout(r, 20));
+        return okFast;
+      }
+      throw new Error('unexpected ' + url);
+    },
+    getText: async () => '',
+    log: () => {},
+  };
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga');
+  const rt = createRuntime(plugin, ctx);
+  const first = await rt.search('对冲', 1);
+  assert.equal(first[0].title, '慢线路');
+  const t0 = Date.now();
+  const second = await rt.search('换线', 1);
+  const cost = Date.now() - t0;
+  assert.equal(second[0].title, '快线路');
+  assert.ok(cost < 3000, '对冲换线耗时 ' + cost + 'ms，应远小于 5s 超时');
+});
+
 test('内置源升级：旧默认线路替换，启用状态保留', () => {
   const mem = {};
   const storage = { get: (k) => mem[k], set: (k, v) => { mem[k] = v; } };
@@ -253,7 +313,7 @@ test('内置源升级：旧默认线路替换，启用状态保留', () => {
   storage.set(STORAGE_KEY, JSON.stringify({ copymanga: { plugin: oldPlugin, enabled: false, builtin: true } }));
   const pm = new PluginManager({ storage });
   const p = pm.get('copymanga');
-  assert.equal(p.version, '1.4.0');
+  assert.equal(p.version, '1.5.0');
   assert.equal(p.enabled, false);
   assert.ok(!String(p.config.baseUrl).includes('api.copymanga.fun'), '旧默认 baseUrl 应替换');
   assert.ok(p.script.includes('2024manga.com'));
@@ -287,6 +347,32 @@ await testAsync('拷贝小说源：搜索 → 卷章 → 正文切片', async ()
   assert.equal(content, '第一章 序\n内容一');
   const content2 = await rt.content(chs[1].id, chs[1]);
   assert.equal(content2, '第二章 续\n内容二\n内容三');
+});
+
+await testAsync('拷贝小说源：同一卷正文只下载一次（正文缓存）', async () => {
+  const txt = ['第一章 序', '内容一', '第二章 续', '内容二'].join('\n');
+  const { ctx, calls } = ctxFactory({
+    '/api/v3/search/books': { code: 200, results: { list: [{ name: '缓存小说', path_word: 'b2' }] } },
+    '/api/v3/book/b2/volumes': { code: 200, results: { list: [{ id: 'v1', name: '第一卷' }] } },
+    '/api/v3/book/b2/volume/v1': { code: 200, results: { volume: {
+      name: '第一卷', txt_addr: 'https://txt/b2.txt', txt_encoding: 'utf-8',
+      contents: [
+        { name: '第一章', start_lines: 0, end_lines: 2 },
+        { name: '第二章', start_lines: 2, end_lines: 4 },
+      ],
+    } } },
+    'https://txt/b2.txt': txt,
+  });
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga.novel');
+  const rt = createRuntime(plugin, ctx);
+  const list = await rt.search('缓存', 1);
+  const chs = await rt.chapters('b2', list[0]);
+  const c1 = await rt.content(chs[0].id, chs[0]);
+  const c2 = await rt.content(chs[1].id, chs[1]);
+  assert.equal(c1, '第一章 序\n内容一');
+  assert.equal(c2, '第二章 续\n内容二');
+  const txtCalls = calls.filter((u) => u === 'https://txt/b2.txt').length;
+  assert.equal(txtCalls, 1, '同一卷正文只应下载一次，实际 ' + txtCalls);
 });
 
 await testAsync('离线示例源可用', async () => {

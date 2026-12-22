@@ -1,4 +1,4 @@
-﻿# 南宫漫画 / APK 构建脚本（不依赖 Gradle，直接用 Android SDK 命令行工具）
+# 南宫漫画 / APK 构建脚本（不依赖 Gradle，直接用 Android SDK 命令行工具）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 # 说明：aapt2 在 Windows 下对含全角括号等非 ASCII 的路径支持不好，
 #       因此先把 android/ 同步到 ASCII 暂存目录（默认 C:\AndroidBuild\ngstage）再构建。
@@ -32,7 +32,7 @@ $keystore = Join-Path $keystoreDir 'nangong.keystore'
 $ksPass = 'nangong123'
 $ksAlias = 'nangong'
 $versionName = '1.0.1'
-$versionCode = 2
+$versionCode = 3
 
 Write-Host "=== staging -> $stage ==="
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }

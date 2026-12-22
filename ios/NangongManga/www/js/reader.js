@@ -8,6 +8,7 @@ import { escapeHtml } from './core.js';
 export class MangaReader {
   constructor(opts) {
     this.loadChapter = opts.loadChapter;
+    this.prefetchChapter = opts.prefetchChapter || null;
     this.getSettings = opts.getSettings || (() => ({}));
     this.saveSettings = opts.saveSettings || (() => {});
     this.onClose = opts.onClose || (() => {});
@@ -209,6 +210,13 @@ export class MangaReader {
       this.refreshChrome();
       requestAnimationFrame(() => this.scrollToPage(this.pageIndex, false));
       this.reportProgress();
+      // 预取下一话的图集（内容缓存 + 首图预热），点「下一话」秒开
+      if (this.prefetchChapter) {
+        const next = this.chapters[i + 1];
+        if (next) {
+          try { this.prefetchChapter(this.manga, next); } catch (e) { /* 预取失败不影响阅读 */ }
+        }
+      }
     } catch (e) {
       if (token !== this._loadingToken) return;
       this.loadingEl.innerHTML = '加载失败：' + escapeHtml((e && e.message) || String(e))
@@ -363,6 +371,7 @@ export class NovelReader {
   constructor(opts) {
     this.book = null;
     this.loadContent = opts.loadContent;
+    this.prefetchChapter = opts.prefetchChapter || null;
     this.getSettings = opts.getSettings || (() => ({}));
     this.saveSettings = opts.saveSettings || (() => {});
     this.onClose = opts.onClose || (() => {});
@@ -516,6 +525,13 @@ export class NovelReader {
       this.loadingEl.style.display = 'none';
       this.refreshChrome();
       this.reportProgress();
+      // 预取下一章正文，点「下一章」不再等网络
+      if (this.prefetchChapter) {
+        const next = this.chapters[i + 1];
+        if (next) {
+          try { this.prefetchChapter(this.book, next); } catch (e) { /* 预取失败不影响阅读 */ }
+        }
+      }
     } catch (e) {
       if (token !== this._token) return;
       this.loadingEl.innerHTML = '加载失败：' + escapeHtml((e && e.message) || String(e))

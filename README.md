@@ -4,12 +4,12 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.1/Nang0ng-manga-v1.0.1.apk)（约 327 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.1.apk`）
-- 更新（v1.0.1）：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行、首页与目录本地缓存秒开、封面/图集原生代理磁盘缓存
+- 安装包：[Nang0ng-manga-v1.0.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.1/Nang0ng-manga-v1.0.1.apk)（约 331 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.1.apk`）
+- 更新（v1.0.1）：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行；线路对冲换线（粘性线路 0.8 秒没回就并发其它线路）；请求合并与内存缓存；小说整卷正文缓存；阅读器自动预取下一话/下一章（漫画预取图集并预热前两页）
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
 - iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.0>）
 - 开源协议：[MIT](LICENSE)
-- 桌面名称 / 图标：`Nang0ng-manga-v1.0.0`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
+- 桌面名称 / 图标：`Nang0ng-manga-v1.0.1`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
 - iOS：最低 iOS 16.4，iPhone 竖屏；与 Android 共用 `android/assets/www` 前端，见 [ios/README.md](ios/README.md)
 
@@ -102,7 +102,7 @@ Windows 上可用 Sideloadly（Apple ID 签名）或 `ios/scripts/resign-ipa.ps1
 ## 测试
 
 ```powershell
-node tests/run.mjs       # 14 项单元测试（纯函数、插件运行时、mock 接口）
+node tests/run.mjs       # 19 项单元测试（纯函数、插件运行时、mock 接口、缓存/去重/对冲/正文缓存）
 node tests/live.mjs      # 联网冒烟：拷贝漫画 搜索→热门→分类→章节→图集→图片下载；拷贝小说 搜索→热门→分类→卷章→正文
 node tests/ui-smoke.mjs  # 无头 Chrome 驱动真实页面：装源、首页、详情、书架、阅读、历史、设置、R18 专区
 ```

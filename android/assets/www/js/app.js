@@ -524,6 +524,50 @@ async function loadNovelChapter(book, chapter) {
   return { text };
 }
 
+/* ------------------------------ 下一话预取 ------------------------------ */
+
+const prefetchSeen = new Set();
+const prefetchImages = [];
+
+function prefetchMangaChapter(manga, chapter) {
+  if (!manga || !chapter || !chapter.id) return;
+  const key = Store.chapterKey(manga.sourceId, manga.id, chapter.id);
+  if (prefetchSeen.has(key)) return;
+  prefetchSeen.add(key);
+  const release = () => { prefetchSeen.delete(key); };
+  (async () => {
+    const rec = await Store.getChapter(key).catch(() => null);
+    if (rec && rec.kind === 'manga' && Array.isArray(rec.images) && rec.images.length) return;
+    const rt = getRuntime(manga.sourceId);
+    const pages = await rt.pages(chapter.id, chapter);
+    // 预热下一话前两页图片（走原生代理缓存，翻页不用再等网络）
+    for (let i = 0; i < Math.min(2, pages.length); i++) {
+      const p = pages[i];
+      const src = p && p.url ? HTTP.proxyUrl(p.url, p.headers) : '';
+      if (!src) continue;
+      const img = new Image();
+      img.decoding = 'async';
+      img.src = src;
+      prefetchImages.push(img);
+      while (prefetchImages.length > 2) prefetchImages.shift();
+    }
+  })().catch(release);
+}
+
+function prefetchNovelChapter(book, chapter) {
+  if (!book || !chapter || !chapter.id) return;
+  const key = Store.chapterKey(book.sourceId, book.id, chapter.id);
+  if (prefetchSeen.has(key)) return;
+  prefetchSeen.add(key);
+  const release = () => { prefetchSeen.delete(key); };
+  (async () => {
+    const rec = await Store.getChapter(key).catch(() => null);
+    if (rec && rec.kind === 'novel' && rec.text) return;
+    const rt = getRuntime(book.sourceId);
+    await rt.content(chapter.id, chapter);
+  })().catch(release);
+}
+
 function progressEntryOf(book) {
   const key = bookKeyOf(book);
   const rec = shelf[key];
@@ -593,6 +637,7 @@ function toggleMark(book, chapter, chapterIndex, pageIndex, total, ratio) {
 
 const mangaReader = new MangaReader({
   loadChapter: loadMangaChapter,
+  prefetchChapter: prefetchMangaChapter,
   getSettings: () => settings,
   saveSettings: (patch) => { Object.assign(settings, patch); saveSettings(); },
   onClose: () => { revokeReaderBlobs(); render(); },
@@ -605,6 +650,7 @@ const mangaReader = new MangaReader({
 
 const novelReader = new NovelReader({
   loadContent: loadNovelChapter,
+  prefetchChapter: prefetchNovelChapter,
   getSettings: () => settings,
   saveSettings: (patch) => { Object.assign(settings, patch); saveSettings(); },
   onClose: () => { render(); },
