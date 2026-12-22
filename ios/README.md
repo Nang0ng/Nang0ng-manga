@@ -87,7 +87,7 @@ chmod +x scripts/build-ios.sh
 
 ### 方式 C：GitHub Actions（Windows 上也能出包）
 
-仓库 `Actions → iOS Build → Run workflow`。工作流在 `macos-15` 上运行：
+仓库 `Actions → iOS Build → Run workflow`。工作流在 `macos-15-intel` 上运行：
 
 - **未配置 Secrets**：自动构建并上传未签名 IPA（artifact 名 `NangongManga-iOS-unsigned`），可直接配合 Sideloadly / zsign 等签名工具使用
 - **配置了 Secrets**：自动导入证书与描述文件并产出已签名 IPA（artifact 名 `NangongManga-iOS-signed`）
