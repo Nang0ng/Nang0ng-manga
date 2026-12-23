@@ -4,13 +4,17 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.1/Nang0ng-manga-v1.0.1.apk)（约 371 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.1.apk`）
-- 更新（v1.0.1）：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行；线路对冲换线（粘性线路 0.8 秒没回就并发其它线路）；请求合并与内存缓存；小说整卷正文缓存；阅读器自动预取下一话/下一章（漫画预取图集并预热前两页）
+- 安装包：[Nang0ng-manga-v1.0.3.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.3/Nang0ng-manga-v1.0.3.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.3.apk`）
+- 版本历史：
+  - **v1.0.3**：新增内置源 Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；所有封面左下角标注来源名
+  - **v1.0.2**：新增内置源 禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋；JM 图片阅读/下载自动分片还原
+  - **v1.0.1**：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行；线路对冲换线（粘性线路 0.8 秒没回就并发其它线路）；请求合并与内存缓存；小说整卷正文缓存；阅读器自动预取下一话/下一章（漫画预取图集并预热前两页）
+  - **v1.0.0**：初始版本
 - 新增内置源（开箱即用、自动启用，无需逐个添加）：禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；JM 图片在阅读 / 下载时自动分片还原；所有漫画封面左下角都会标注来源名
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
-- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.0>）
+- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.3-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.3-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.3>）
 - 开源协议：[MIT](LICENSE)
-- 桌面名称 / 图标：`Nang0ng-manga-v1.0.1`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
+- 桌面名称 / 图标：`Nang0ng-manga-v1.0.3`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
 - iOS：最低 iOS 16.4，iPhone 竖屏；与 Android 共用 `android/assets/www` 前端，见 [ios/README.md](ios/README.md)
 
@@ -76,7 +80,7 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/Nang0ng-manga-v1.0.1.apk
+# 产物：dist/Nang0ng-manga-v1.0.3.apk
 ```
 
 构建脚本做了什么：

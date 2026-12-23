@@ -16,7 +16,7 @@ REPO_DIR="$(cd "$IOS_DIR/.." && pwd)"
 PROJECT="$IOS_DIR/NangongManga.xcodeproj"
 SCHEME="NangongManga"
 
-VERSION="1.0.0"
+VERSION="1.0.3"
 BUILD_DIR="$IOS_DIR/build"
 TEAM_ID=""
 BUNDLE_ID="com.nangong.manga.ios"

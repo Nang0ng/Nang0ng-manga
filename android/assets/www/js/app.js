@@ -17,7 +17,7 @@ const SETTINGS_KEY = 'ng.settings.v1';
 const SHELF_KEY = 'ng.shelf.v1';
 const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
-const VERSION = '1.0.1';
+const VERSION = '1.0.3';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',

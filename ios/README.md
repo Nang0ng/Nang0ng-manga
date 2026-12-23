@@ -5,7 +5,7 @@
 - 最低系统：**iOS 16.4**（前端用户数据导出用到 `CompressionStream` / `DecompressionStream`，Safari 16.4 起可用）
 - 设备：iPhone，竖屏
 - Bundle ID：默认 `com.nangong.manga.ios`（可在 Xcode 或命令行改成自己的）
-- 版本：1.0.0（build 1），显示名「南宫漫画」，图标沿用品牌头像
+- 版本：1.0.3（build 5），显示名「南宫漫画」，图标沿用品牌头像
 
 ![iOS 模拟器截图](docs/simulator-home.png)
 
@@ -85,7 +85,7 @@ chmod +x scripts/build-ios.sh
 ./scripts/build-ios.sh --team ABCDE12345 --bundle-id com.example.nangong --method development
 ```
 
-- 产物在 `ios/build/`：`Nang0ng-manga-ios-1.0.0-unsigned.ipa` 或 `Nang0ng-manga-ios-1.0.0-signed.ipa`
+- 产物在 `ios/build/`：`Nang0ng-manga-ios-1.0.3-unsigned.ipa` 或 `Nang0ng-manga-ios-1.0.3-signed.ipa`
 - 自动签名要求 Xcode 已登录 Apple ID / 开发者账号，且 `--bundle-id` 对应的 Bundle ID 可被该 Team 使用
 - 脚本每次会先把 `android/assets/www` 同步到 `ios/NangongManga/www`
 
@@ -124,7 +124,7 @@ chmod +x scripts/build-ios.sh
 
 ```powershell
 powershell -NoProfile -ExecutionPolicy Bypass -File ios/scripts/resign-ipa.ps1 `
-  -Ipa .\Nang0ng-manga-ios-v1.0.0-unsigned.ipa `
+  -Ipa .\Nang0ng-manga-ios-v1.0.3-unsigned.ipa `
   -P12 .\cert.p12 -P12Password '你的密码' `
   -MobileProvision .\dev.mobileprovision
 ```

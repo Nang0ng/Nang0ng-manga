@@ -650,7 +650,12 @@ public class MainActivity extends Activity {
                 o.put("platform", "android");
                 o.put("sdk", Build.VERSION.SDK_INT);
                 o.put("model", Build.MODEL);
-                o.put("version", "1.0.0");
+                String ver = "1.0.3";
+                try {
+                    ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
+                } catch (Exception ignored) {
+                }
+                o.put("version", ver);
                 o.put("provider", Build.MANUFACTURER);
             } catch (Exception ignored) {
             }

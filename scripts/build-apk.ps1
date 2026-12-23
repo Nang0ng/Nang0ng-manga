@@ -31,8 +31,8 @@ $keystoreDir = Join-Path $proj 'keystore'
 $keystore = Join-Path $keystoreDir 'nangong.keystore'
 $ksPass = 'nangong123'
 $ksAlias = 'nangong'
-$versionName = '1.0.1'
-$versionCode = 3
+$versionName = '1.0.3'
+$versionCode = 5
 
 Write-Host "=== staging -> $stage ==="
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }

@@ -69,15 +69,15 @@ jobs:
             build
           mkdir -p build/ipa/Payload
           cp -R build/DerivedData/Build/Products/Release-iphoneos/NangongManga.app build/ipa/Payload/
-          (cd build/ipa && zip -qry ../Nang0ng-manga-ios-v1.0.0-unsigned.ipa Payload)
-          ls -lh build/Nang0ng-manga-ios-v1.0.0-unsigned.ipa
+          (cd build/ipa && zip -qry ../Nang0ng-manga-ios-v1.0.3-unsigned.ipa Payload)
+          ls -lh build/Nang0ng-manga-ios-v1.0.3-unsigned.ipa
 
       - name: Upload unsigned IPA
         if: steps.signing.outputs.signed != 'true'
         uses: actions/upload-artifact@v4
         with:
           name: NangongManga-iOS-unsigned
-          path: build/Nang0ng-manga-ios-v1.0.0-unsigned.ipa
+          path: build/Nang0ng-manga-ios-v1.0.3-unsigned.ipa
           if-no-files-found: error
 
       - name: Prepare signing assets
@@ -165,15 +165,15 @@ jobs:
             -exportPath build/signed \
             -exportOptionsPlist build/ExportOptions.plist
           IPA="$(ls build/signed/*.ipa | head -n 1)"
-          cp "$IPA" build/Nang0ng-manga-ios-v1.0.0-signed.ipa
-          ls -lh build/Nang0ng-manga-ios-v1.0.0-signed.ipa
+          cp "$IPA" build/Nang0ng-manga-ios-v1.0.3-signed.ipa
+          ls -lh build/Nang0ng-manga-ios-v1.0.3-signed.ipa
 
       - name: Upload signed IPA
         if: steps.signing.outputs.signed == 'true'
         uses: actions/upload-artifact@v4
         with:
           name: NangongManga-iOS-signed
-          path: build/Nang0ng-manga-ios-v1.0.0-signed.ipa
+          path: build/Nang0ng-manga-ios-v1.0.3-signed.ipa
           if-no-files-found: error
 
       - name: Simulator smoke test
