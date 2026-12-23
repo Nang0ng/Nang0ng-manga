@@ -17,7 +17,10 @@ const APP_UA = 'Mozilla/5.0 (Linux; Android 12; Mobile) AppleWebKit/537.36 (KHTM
 
 function makeCtx(plugin) {
   const getText = async (url, opts = {}) => {
-    const res = await fetch(url, { headers: { 'User-Agent': APP_UA, ...(opts.headers || {}) }, redirect: 'follow' });
+    const method = (opts.method || 'GET').toUpperCase();
+    const init = { method, headers: { 'User-Agent': APP_UA, ...(opts.headers || {}) }, redirect: 'follow' };
+    if (opts.body !== undefined && method !== 'GET') init.body = opts.body;
+    const res = await fetch(url, init);
     const buf = new Uint8Array(await res.arrayBuffer());
     if (!res.ok) throw new Error('HTTP ' + res.status + ' ' + url);
     if (opts.encoding) {
@@ -51,6 +54,11 @@ const SEARCH_TERMS = {
   kanman: '',
   zaimanhua: '',
   dm5: '海贼',
+  mangabz: '海贼',
+  manhuaren: '海贼',
+  wnacg: '海贼',
+  nhentai: 'test',
+  ehentai: 'test',
 };
 
 async function testSource(plugin) {
@@ -106,7 +114,7 @@ async function testSource(plugin) {
 
 async function main() {
   const plugins = builtinPlugins();
-  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5']) {
+  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5', 'mangabz', 'manhuaren', 'wnacg', 'nhentai', 'ehentai']) {
     const plugin = plugins.find((p) => p.id === id);
     if (!plugin) { check('内置源 ' + id, false, '未找到'); continue; }
     try { await testSource(plugin); } catch (e) { check(id, false, String(e && e.message || e)); }

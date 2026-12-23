@@ -877,6 +877,641 @@ function dm5Source(ctx) {
 export const DM5_SCRIPT = 'return (' + dm5Source.toString() + ')(ctx);';
 
 /* ========================================================================== */
+/*                                Mangabz 漫画                                 */
+/* ========================================================================== */
+
+function mangabzSource(ctx) {
+  const BASE = 'https://www.mangabz.com';
+  const UA = 'Mozilla/5.0 (Linux; Android 12; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  function H(ref) {
+    return {
+      'User-Agent': UA,
+      Accept: 'text/html,application/json,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      Referer: ref || (BASE + '/'),
+    };
+  }
+  function unesc(s) {
+    return String(s || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').trim();
+  }
+  async function getHtml(url) { return await ctx.getText(url, { headers: H(), timeout: 15000 }); }
+  async function postJson(url, body, referer) {
+    const headers = H(referer);
+    headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+    headers['X-Requested-With'] = 'XMLHttpRequest';
+    const text = await ctx.getText(url, { method: 'POST', headers: headers, body: body, timeout: 15000 });
+    return JSON.parse(text);
+  }
+  function unpackImgs(html) {
+    const scripts = html.match(/<script[^>]*>[\s\S]*?<\/script>/gi) || [];
+    for (let i = 0; i < scripts.length; i++) {
+      let inner = scripts[i].replace(/^<script[^>]*>/i, '').replace(/<\/script>\s*$/i, '');
+      if (inner.indexOf('eval(function(p,a,c,k,e,d)') < 0) continue;
+      let expr = inner.trim();
+      if (expr.indexOf('eval(') === 0) expr = expr.slice(5);
+      expr = expr.replace(/\)\s*;?\s*$/, '');
+      try {
+        const fn = new Function('var newImgs; var jseval = (' + expr + '); eval(jseval); return newImgs;');
+        const arr = fn();
+        if (Array.isArray(arr) && arr.length) {
+          return arr.filter(function (u) { return typeof u === 'string' && /^https?:/i.test(u); });
+        }
+      } catch (e) { /* try next */ }
+    }
+    throw new Error('Mangabz：章节图片解析失败');
+  }
+  function parseSearch(html) {
+    const out = []; const seen = {};
+    const re = /<a[^>]*class="manga-item"[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const tag = m[0];
+      const hm = /href="([^"]+)"/.exec(tag);
+      if (!hm) continue;
+      const im = /\/(\d+bz)\//.exec(hm[1]);
+      if (!im) continue;
+      const id = im[1];
+      if (seen[id]) continue; seen[id] = true;
+      const inner = m[1];
+      const coverM = /<img[^>]*src="([^"]+)"/.exec(inner);
+      const titleM = /manga-item-title">([\s\S]*?)<\/p>/.exec(inner);
+      const authorM = /manga-item-subtitle">作者：([\s\S]*?)<\/p>/.exec(inner);
+      const descM = /manga-item-content">([\s\S]*?)<\/p>/.exec(inner);
+      out.push({
+        id: id,
+        title: unesc(titleM ? titleM[1] : '') || ('漫画 ' + id),
+        author: unesc(authorM ? authorM[1] : ''),
+        cover: coverM ? coverM[1] : '',
+        description: unesc(descM ? descM[1] : ''),
+        tags: [],
+      });
+    }
+    return out;
+  }
+  function parseList(html) {
+    const out = []; const seen = {};
+    const parts = html.split('<div class="manga-i-list-item"').slice(1);
+    parts.forEach(function (b) {
+      const hm = /href="\/(\d+bz)\/?"/.exec(b);
+      if (!hm) return;
+      const id = hm[1];
+      if (seen[id]) return; seen[id] = true;
+      const im = /<img[^>]*src="([^"]+)"/.exec(b);
+      const tm = /manga-i-list-title">([\s\S]*?)<\/p>/.exec(b);
+      const dm = /manga-i-list-subtitle">([\s\S]*?)<\/p>/.exec(b);
+      out.push({
+        id: id, title: unesc(tm ? tm[1] : '') || ('漫画 ' + id), author: '',
+        cover: im ? im[1] : '', description: unesc(dm ? dm[1] : ''), tags: [],
+      });
+    });
+    return out;
+  }
+  function mapJsonItem(it) {
+    if (!it) return null;
+    let id = String(it.UrlKey || it.Url || it.ID || '');
+    const m = /\/(\d+bz)\//.exec(id) || /^(\d+bz)$/.exec(id);
+    if (m) id = m[1];
+    if (!id) return null;
+    return {
+      id: id,
+      title: unesc(it.Title || '') || ('漫画 ' + id),
+      author: Array.isArray(it.Author) ? it.Author.join(' / ') : String(it.Author || ''),
+      cover: String(it.ShowPicUrlB || it.BigPic || it.Pic || it.ShowConver || ''),
+      description: unesc(it.Content || ''),
+      tags: Array.isArray(it.TagList) ? it.TagList.map(String) : [],
+    };
+  }
+  async function listPosts(tagId, sort, page) {
+    const p = Number(page) || 1;
+    const body = 'action=getclasscomics&pageindex=' + p + '&pagesize=21&tagid=' + encodeURIComponent(String(tagId || 0))
+      + '&status=0&sort=' + encodeURIComponent(String(sort || 10));
+    const j = await postJson(BASE + '/mangabz.ashx?d=' + Date.now(), body, BASE + '/manga-list/');
+    const items = (j && (j.UpdateComicItems || j.items)) || [];
+    return items.map(mapJsonItem).filter(Boolean);
+  }
+  return {
+    async search(keyword, page) {
+      const kw = String(keyword || '').trim();
+      const p = Number(page) || 1;
+      if (!kw) return await listPosts('0', '10', p);
+      if (p <= 1) return parseSearch(await getHtml(BASE + '/search?title=' + encodeURIComponent(kw)));
+      const body = 't=3&pageindex=' + p + '&pagesize=12&f=0&title=' + encodeURIComponent(kw);
+      const arr = await postJson(BASE + '/pager.ashx?d=' + Date.now(), body, BASE + '/search?title=' + encodeURIComponent(kw));
+      return (Array.isArray(arr) ? arr : []).map(mapJsonItem).filter(Boolean);
+    },
+    async hot(page) { return await listPosts('0', '10', page); },
+    async latest(page) { return await listPosts('0', '2', page); },
+    async categories() {
+      const html = await getHtml(BASE + '/manga-list/');
+      const out = [{ id: '0', name: '全部' }];
+      const re = /<a href="\/manga-list-(\d+)-0-10\/"[^>]*>([\s\S]*?)<\/a>/g;
+      let m;
+      while ((m = re.exec(html))) {
+        const id = m[1]; const name = unesc(m[2]);
+        if (name && !out.some(function (x) { return x.id === id; })) out.push({ id: id, name: name });
+      }
+      return out;
+    },
+    async category(id, page) { return await listPosts(id || '0', '10', page); },
+    async chapters(mangaId, manga) {
+      let id = String(mangaId || '').replace(/^\/+|\/+$/g, '');
+      if (/^\d+$/.test(id)) id = id + 'bz';
+      const html = await getHtml(BASE + '/' + id + '/');
+      const re = /<a[^>]*href="\/m(\d+)\/"[^>]*>([\s\S]*?)<\/a>/g;
+      const map = {}; const order = [];
+      let m;
+      while ((m = re.exec(html))) {
+        const cid = m[1];
+        let title = unesc(m[2]);
+        if (!title) { const tm = /title="([^"]*)"/.exec(m[0]); if (tm) title = unesc(tm[1]); }
+        if (!title) title = '第' + cid + '话';
+        if (!map[cid]) { map[cid] = title; order.push(cid); }
+      }
+      const out = order.map(function (cid, i) { return { id: cid, title: map[cid], number: i + 1, _i: i }; });
+      out.sort(function (a, b) {
+        const na = parseFloat(String(a.title).replace(/[^\d.]/g, ''));
+        const nb = parseFloat(String(b.title).replace(/[^\d.]/g, ''));
+        if (!isNaN(na) && !isNaN(nb) && na !== nb) return na - nb;
+        return a._i - b._i;
+      });
+      if (!out.length) throw new Error('Mangabz：章节列表为空');
+      return out.map(function (c, i) { return { id: c.id, title: c.title, number: i + 1 }; });
+    },
+    async pages(chapterId, chapter) {
+      const html = await getHtml(BASE + '/m' + String(chapterId) + '/');
+      const imgs = unpackImgs(html);
+      if (!imgs.length) throw new Error('Mangabz：本章节没有图片');
+      return imgs.map(function (u) { return { url: u, headers: { Referer: BASE + '/' } }; });
+    },
+  };
+}
+export const MANGABZ_SCRIPT = 'return (' + mangabzSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                  漫画人                                     */
+/* ========================================================================== */
+
+function manhuarenSource(ctx) {
+  const BASE = 'https://www.manhuaren.com';
+  const UA = 'Mozilla/5.0 (Linux; Android 12; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  function H(ref) {
+    return {
+      'User-Agent': UA,
+      Accept: 'text/html,application/json,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      Referer: ref || (BASE + '/'),
+    };
+  }
+  function unesc(s) {
+    return String(s || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').trim();
+  }
+  async function getHtml(url) { return await ctx.getText(url, { headers: H(), timeout: 15000 }); }
+  async function postJson(url, body, referer) {
+    const headers = H(referer);
+    headers['Content-Type'] = 'application/x-www-form-urlencoded; charset=UTF-8';
+    headers['X-Requested-With'] = 'XMLHttpRequest';
+    const text = await ctx.getText(url, { method: 'POST', headers: headers, body: body, timeout: 15000 });
+    return JSON.parse(text);
+  }
+  function unpackImgs(html) {
+    const scripts = html.match(/<script[^>]*>[\s\S]*?<\/script>/gi) || [];
+    for (let i = 0; i < scripts.length; i++) {
+      let inner = scripts[i].replace(/^<script[^>]*>/i, '').replace(/<\/script>\s*$/i, '');
+      if (inner.indexOf('eval(function(p,a,c,k,e,d)') < 0) continue;
+      let expr = inner.trim();
+      if (expr.indexOf('eval(') === 0) expr = expr.slice(5);
+      expr = expr.replace(/\)\s*;?\s*$/, '');
+      try {
+        const fn = new Function('var newImgs; var jseval = (' + expr + '); eval(jseval); return newImgs;');
+        const arr = fn();
+        if (Array.isArray(arr) && arr.length) {
+          return arr.filter(function (u) { return typeof u === 'string' && /^https?:/i.test(u); });
+        }
+      } catch (e) { /* try next */ }
+    }
+    throw new Error('漫画人：章节图片解析失败');
+  }
+  function normalizeId(href) {
+    return String(href || '').split('?')[0].split('#')[0].replace(/^\/+|\/+$/g, '');
+  }
+  function parseSearch(html) {
+    const out = []; const seen = {};
+    const re = /<div class="book-list-cover">[\s\S]*?<a href="([^"]+)"[^>]*>[\s\S]*?<img[^>]*src="([^"]+)"[\s\S]*?<p class="book-list-info-title">([\s\S]*?)<\/p>/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const id = normalizeId(m[1]);
+      if (!id || seen[id]) continue; seen[id] = true;
+      out.push({ id: id, title: unesc(m[3]) || id, author: '', cover: m[2], description: '', tags: [] });
+    }
+    return out;
+  }
+  function parseList(html) {
+    const out = []; const seen = {};
+    const re = /<div class="manga-list-2-cover">\s*<a href="([^"]+)"[^>]*>[\s\S]*?<img[^>]*src="([^"]+)"[\s\S]*?<p class="manga-list-2-title">[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const id = normalizeId(m[1]);
+      if (!id || seen[id]) continue; seen[id] = true;
+      out.push({ id: id, title: unesc(m[3]) || id, author: '', cover: m[2], description: '', tags: [] });
+    }
+    return out;
+  }
+  async function listPage(id, page) {
+    const p = Number(page) || 1;
+    let path = '/manhua-list';
+    if (id && id !== 'all') path += '-' + id;
+    if (p > 1) path += '-p' + p;
+    try {
+      return parseList(await getHtml(BASE + path + '/'));
+    } catch (e) {
+      return [];
+    }
+  }
+  return {
+    async search(keyword, page) {
+      const kw = String(keyword || '').trim();
+      const p = Number(page) || 1;
+      if (!kw) return await listPage('all', p);
+      if (p <= 1) return parseSearch(await getHtml(BASE + '/search?title=' + encodeURIComponent(kw) + '&language=1'));
+      const body = 't=7&pageindex=' + p + '&f=0&title=' + encodeURIComponent(kw);
+      const arr = await postJson(BASE + '/pagerdata.ashx?d=' + Date.now(), body, BASE + '/search?title=' + encodeURIComponent(kw) + '&language=1');
+      const out = []; const seen = {};
+      (Array.isArray(arr) ? arr : []).forEach(function (it) {
+        if (!it) return;
+        const id = normalizeId(it.Url || '');
+        if (!id || seen[id]) return; seen[id] = true;
+        out.push({ id: id, title: unesc(it.Title || '') || id, author: '', cover: String(it.Pic || ''), description: unesc(it.Content || ''), tags: [] });
+      });
+      return out;
+    },
+    async hot(page) { return await listPage('all', page); },
+    async latest(page) { return await listPage('s2', page); },
+    async categories() {
+      return [
+        { id: 'all', name: '最热门' }, { id: 's2', name: '最近更新' },
+        { id: 'st1', name: '连载中' }, { id: 'st2', name: '已完结' },
+      ];
+    },
+    async category(id, page) { return await listPage(id || 'all', page); },
+    async chapters(mangaId, manga) {
+      const id = normalizeId(mangaId);
+      const html = await getHtml(BASE + '/' + id + '/');
+      const map = {}; const order = [];
+      let re = /<a[^>]*href="\/m(\d+)\/"[^>]*class="chapteritem[^"]*"[^>]*>([\s\S]*?)<\/a>/g;
+      let m;
+      while ((m = re.exec(html))) {
+        const cid = m[1];
+        let title = unesc(m[2]);
+        if (!title) { const tm = /title="([^"]*)"/.exec(m[0]); if (tm) title = unesc(tm[1]); }
+        if (!title) title = '第' + cid + '话';
+        if (!map[cid]) { map[cid] = title; order.push(cid); }
+      }
+      if (!order.length) {
+        re = /<a[^>]*href="\/m(\d+)\/"[^>]*>([\s\S]*?)<\/a>/g;
+        while ((m = re.exec(html))) {
+          const cid = m[1];
+          const title = unesc(m[2]) || ('第' + cid + '话');
+          if (!map[cid]) { map[cid] = title; order.push(cid); }
+        }
+      }
+      if (!order.length) throw new Error('漫画人：章节列表为空');
+      const rev = order.slice().reverse();
+      return rev.map(function (cid, i) { return { id: cid, title: map[cid], number: i + 1 }; });
+    },
+    async pages(chapterId, chapter) {
+      const html = await getHtml(BASE + '/m' + String(chapterId) + '/');
+      const imgs = unpackImgs(html);
+      if (!imgs.length) throw new Error('漫画人：本章节没有图片');
+      return imgs.map(function (u) { return { url: u, headers: { Referer: BASE + '/' } }; });
+    },
+  };
+}
+export const MANHUAREN_SCRIPT = 'return (' + manhuarenSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                 绅士漫画                                    */
+/* ========================================================================== */
+
+function wnacgSource(ctx) {
+  const BASE = 'https://www.wnacg.com';
+  const UA = 'Mozilla/5.0 (Linux; Android 12; Mobile) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Mobile Safari/537.36';
+  function H(ref) {
+    return {
+      'User-Agent': UA,
+      Accept: 'text/html,application/json,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9',
+      Referer: ref || (BASE + '/'),
+    };
+  }
+  function unesc(s) {
+    return String(s || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').trim();
+  }
+  function abs(u) {
+    const s = String(u || '');
+    if (!s) return '';
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    if (/^https?:/i.test(s)) return s;
+    if (s.charAt(0) === '/') return BASE + s;
+    return BASE + '/' + s;
+  }
+  async function getHtml(url) { return await ctx.getText(url, { headers: H(), timeout: 15000 }); }
+  function parseList(html) {
+    const out = []; const seen = {};
+    const parts = html.split('<a class="ImgA').slice(1);
+    parts.forEach(function (b) {
+      const hm = /href="\/photos-index-aid-(\d+)\.html"/.exec(b);
+      if (!hm) return;
+      const id = hm[1];
+      if (seen[id]) return; seen[id] = true;
+      const im = /<img[^>]*src="([^"]+)"/.exec(b);
+      let title = '';
+      const inside = b.slice(0, Math.max(0, b.indexOf('</a>')));
+      const sm = /<span[^>]*>([\s\S]*?)<\/span>/.exec(inside);
+      if (sm) title = unesc(sm[1]);
+      if (!title) { const tm = /class="txtA"[^>]*>([\s\S]*?)<\/a>/.exec(b); if (tm) title = unesc(tm[1]); }
+      out.push({ id: id, title: title || ('绅士漫画 ' + id), author: '', cover: im ? abs(im[1]) : '', description: '', tags: [] });
+    });
+    return out;
+  }
+  return {
+    async search(keyword, page) {
+      const p = Number(page) || 1;
+      const kw = String(keyword || '').trim();
+      if (!kw) return parseList(await getHtml(BASE + '/'));
+      const url = BASE + '/search/?q=' + encodeURIComponent(kw) + (p > 1 ? '&p=' + p : '');
+      return parseList(await getHtml(url));
+    },
+    async hot(page) {
+      const p = Number(page) || 1;
+      const url = p <= 1 ? BASE + '/' : (BASE + '/albums-index-page-' + p + '.html');
+      try { return parseList(await getHtml(url)); } catch (e) { return []; }
+    },
+    async latest(page) {
+      const p = Number(page) || 1;
+      const url = p <= 1 ? BASE + '/albums.html' : (BASE + '/albums-index-page-' + p + '.html');
+      try { return parseList(await getHtml(url)); } catch (e) { return []; }
+    },
+    async categories() {
+      try {
+        const html = await getHtml(BASE + '/');
+        const out = []; const seen = {};
+        const re = /href="\/albums-index-cate-(\d+)\.html"[^>]*title="([^"]*)"/g;
+        let m;
+        while ((m = re.exec(html))) {
+          const id = m[1]; const name = unesc(m[2]);
+          if (name && !seen[id]) { seen[id] = true; out.push({ id: id, name: name }); }
+        }
+        if (out.length) return out;
+      } catch (e) { /* fallback */ }
+      return [{ id: '5', name: '同人志' }, { id: '6', name: '單行本' }, { id: '7', name: '雜誌·短篇' }];
+    },
+    async category(id, page) {
+      const p = Number(page) || 1;
+      const url = BASE + '/albums-index-cate-' + encodeURIComponent(String(id)) + '.html' + (p > 1 ? '?page=' + p : '');
+      try { return parseList(await getHtml(url)); } catch (e) { return []; }
+    },
+    async chapters(mangaId, manga) {
+      const aid = String(mangaId || '').replace(/\D/g, '');
+      if (!aid) throw new Error('绅士漫画：缺少画廊编号');
+      return [{ id: aid, title: '全本', number: 1 }];
+    },
+    async pages(chapterId, chapter) {
+      const aid = String(chapterId || '').replace(/\D/g, '');
+      if (!aid) throw new Error('绅士漫画：缺少画廊编号');
+      const html = await getHtml(BASE + '/photos-item-aid-' + aid + '.html');
+      const m = /mReader\.initData\(\s*(\{[\s\S]*?\})\s*\)/.exec(html);
+      if (!m) throw new Error('绅士漫画：章节图片解析失败');
+      const raw = m[1].replace(/,\s*([\]}])/g, '$1');
+      let data;
+      try { data = JSON.parse(raw); } catch (e) { throw new Error('绅士漫画：章节数据不是合法 JSON'); }
+      const urls = Array.isArray(data && data.page_url) ? data.page_url : [];
+      if (!urls.length) throw new Error('绅士漫画：本章节没有图片');
+      return urls.filter(Boolean).map(function (u) { return { url: abs(u), headers: { Referer: BASE + '/' } }; });
+    },
+  };
+}
+export const WNACG_SCRIPT = 'return (' + wnacgSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                             Nhentai (镜像站)                                */
+/* ========================================================================== */
+
+function nhentaiSource(ctx) {
+  const BASE = 'https://nhentai.xxx';
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  function H(ref) {
+    return {
+      'User-Agent': UA,
+      Accept: 'text/html,application/json,*/*',
+      'Accept-Language': 'zh-CN,zh;q=0.9,en;q=0.8',
+      Referer: ref || (BASE + '/'),
+    };
+  }
+  function unesc(s) {
+    return String(s || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').trim();
+  }
+  async function getHtml(url) { return await ctx.getText(url, { headers: H(), timeout: 20000 }); }
+  function parseList(html) {
+    const out = []; const seen = {};
+    const parts = html.split('<div class="gallery_item"').slice(1);
+    parts.forEach(function (b) {
+      const hm = /<a href="\/g\/(\d+)\/?"/.exec(b);
+      if (!hm) return;
+      const id = hm[1];
+      if (seen[id]) return; seen[id] = true;
+      let cover = '';
+      const im = /<img[^>]*>/.exec(b);
+      if (im) {
+        const dm = /data-src="([^"]+)"/.exec(im[0]);
+        const sm = /src="([^"]+)"/.exec(im[0]);
+        cover = dm ? dm[1] : (sm && !/^data:/.test(sm[1]) ? sm[1] : '');
+      }
+      const cm = /<div class="caption">([\s\S]*?)<\/div>/.exec(b);
+      let title = unesc(cm ? cm[1] : '');
+      if (!title) { const tm = /title="([^"]*)"/.exec(hm[0]); if (tm) title = unesc(tm[1]); }
+      out.push({ id: id, title: title || ('Nhentai ' + id), author: '', cover: cover, description: '', tags: [] });
+    });
+    return out;
+  }
+  async function listed(page) {
+    const p = Number(page) || 1;
+    const url = p <= 1 ? (BASE + '/') : (BASE + '/search/?key=&page=' + p);
+    return parseList(await getHtml(url));
+  }
+  return {
+    async search(keyword, page) {
+      const kw = String(keyword || '').trim();
+      const p = Number(page) || 1;
+      if (!kw) return await listed(p);
+      const url = BASE + '/search/?key=' + encodeURIComponent(kw) + (p > 1 ? '&page=' + p : '');
+      return parseList(await getHtml(url));
+    },
+    async hot(page) { return await listed(page); },
+    async latest(page) { return await listed(page); },
+    async categories() { return [{ id: 'all', name: '全部' }]; },
+    async category(id, page) { return await listed(page); },
+    async chapters(mangaId, manga) {
+      const id = String(mangaId || '').replace(/\D/g, '');
+      if (!id) throw new Error('Nhentai：缺少画廊编号');
+      return [{ id: id, title: '全本', number: 1 }];
+    },
+    async pages(chapterId, chapter) {
+      const id = String(chapterId || '').replace(/\D/g, '');
+      const gal = await getHtml(BASE + '/g/' + id + '/');
+      const re = /<a href="\/g\/(\d+)\/(\d+)\/"[^>]*>\s*<img[^>]*>/g;
+      const thumbs = {}; const nums = [];
+      let m;
+      while ((m = re.exec(gal))) {
+        const n = Number(m[2]);
+        const tag = m[0];
+        const dm = /data-src="([^"]+)"/.exec(tag);
+        const sm = /src="([^"]+)"/.exec(tag);
+        const thumb = dm ? dm[1] : (sm && !/^data:/.test(sm[1]) ? sm[1] : '');
+        if (!thumb || !n || thumbs[n]) continue;
+        thumbs[n] = thumb; nums.push(n);
+      }
+      if (!nums.length) throw new Error('Nhentai：画廊没有图片');
+      nums.sort(function (a, b) { return a - b; });
+      let ext = 'webp';
+      try {
+        const p1 = await getHtml(BASE + '/g/' + id + '/1/');
+        const im = /<img[^>]*id="fimg"[^>]*>/i.exec(p1);
+        if (im) {
+          const u = (/data-src="([^"]+)"/.exec(im[0]) || /src="([^"]+)"/.exec(im[0]) || [])[1] || '';
+          const em = /\.([a-z0-9]+)(?:\?|$)/i.exec(u);
+          if (em) ext = em[1].toLowerCase();
+        }
+      } catch (e) { /* default webp */ }
+      const pages = [];
+      nums.forEach(function (n) {
+        const t = thumbs[n];
+        const full = t.replace(/(\d+)t\.[a-z0-9]+(\?.*)?$/i, '$1.' + ext);
+        if (full && !/^data:/.test(full)) pages.push({ url: full, headers: { Referer: BASE + '/' } });
+      });
+      if (!pages.length) throw new Error('Nhentai：图片地址解析失败');
+      return pages;
+    },
+  };
+}
+export const NHENTAI_SCRIPT = 'return (' + nhentaiSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                 E-Hentai                                    */
+/* ========================================================================== */
+
+function ehentaiSource(ctx) {
+  const BASE = 'https://e-hentai.org';
+  const UA = 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/120.0.0.0 Safari/537.36';
+  function H(ref) {
+    return {
+      'User-Agent': UA,
+      Accept: 'text/html,*/*',
+      'Accept-Language': 'en-US,en;q=0.9,zh-CN;q=0.8',
+      Referer: ref || (BASE + '/'),
+    };
+  }
+  function unesc(s) {
+    return String(s || '').replace(/<[^>]*>/g, '').replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&')
+      .replace(/&quot;/gi, '"').replace(/&#39;/g, "'").replace(/&lt;/gi, '<').replace(/&gt;/gi, '>').trim();
+  }
+  async function getHtml(url) { return await ctx.getText(url, { headers: H(), timeout: 20000 }); }
+  function parseList(html) {
+    const out = []; const seen = {};
+    const rows = html.split('<tr').slice(1);
+    rows.forEach(function (row) {
+      const gm = /<a href="https:\/\/e-hentai\.org\/g\/(\d+)\/([0-9a-f]+)\/"[^>]*>\s*<div class="glink">([\s\S]*?)<\/div>/.exec(row);
+      if (!gm) return;
+      const id = 'g/' + gm[1] + '/' + gm[2];
+      if (seen[id]) return; seen[id] = true;
+      const im = /<img[^>]*src="([^"]+)"/.exec(row);
+      out.push({ id: id, title: unesc(gm[3]) || ('E-Hentai ' + gm[1]), author: '', cover: im ? im[1] : '', description: '', tags: [] });
+    });
+    return out;
+  }
+  async function listPage(page, kw) {
+    const p = Number(page) || 1;
+    let url = BASE + '/';
+    if (kw) {
+      url += '?f_search=' + encodeURIComponent(kw) + (p > 1 ? '&page=' + (p - 1) : '');
+    } else if (p > 1) {
+      url += '?page=' + (p - 1);
+    }
+    return parseList(await getHtml(url));
+  }
+  function pageLinksOf(html, out) {
+    const re = /href="(https:\/\/e-hentai\.org\/s\/[^"]+)"/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const u = m[1].replace(/&amp;/g, '&');
+      if (out.indexOf(u) < 0) out.push(u);
+    }
+  }
+  return {
+    async search(keyword, page) { return await listPage(page, String(keyword || '').trim()); },
+    async hot(page) { return await listPage(page, ''); },
+    async latest(page) { return await listPage(page, ''); },
+    async categories() { return [{ id: 'all', name: '全部' }]; },
+    async category(id, page) { return await listPage(page, ''); },
+    async chapters(mangaId, manga) {
+      const gid = String(mangaId || '').replace(/^\/+|\/+$/g, '');
+      if (!/^g\/\d+\/[0-9a-f]+\/?$/.test(gid + '/')) throw new Error('E-Hentai：画廊地址无效');
+      let total = 0;
+      try {
+        const html = await getHtml(BASE + '/' + gid + '/');
+        const m = /Showing\s+\d+\s*-\s*\d+\s+of\s+(\d+)\s+images/.exec(html);
+        if (m) total = Number(m[1]);
+      } catch (e) { /* ignore */ }
+      const title = total ? ('全本 · ' + total + ' 页') : '全本';
+      return [{ id: gid, title: title, number: 1 }];
+    },
+    async pages(chapterId, chapter) {
+      const gid = String(chapterId || '').replace(/^\/+|\/+$/g, '');
+      const galUrl = BASE + '/' + gid + '/';
+      const html = await getHtml(galUrl);
+      const links = [];
+      pageLinksOf(html, links);
+      let total = 0;
+      const tm = /Showing\s+\d+\s*-\s*\d+\s+of\s+(\d+)\s+images/.exec(html);
+      if (tm) total = Number(tm[1]);
+      if (total > 20) {
+        const pageCount = Math.ceil(total / 20);
+        for (let i = 1; i < pageCount; i++) {
+          try {
+            const h = await getHtml(galUrl + '?p=' + i);
+            pageLinksOf(h, links);
+          } catch (e) { /* skip page */ }
+        }
+      }
+      if (!links.length) throw new Error('E-Hentai：没有找到图片页');
+      const resolved = new Array(links.length);
+      let cursor = 0;
+      async function worker() {
+        while (cursor < links.length) {
+          const idx = cursor++;
+          const u = links[idx];
+          try {
+            const h = await getHtml(u);
+            const m = /<img[^>]*id="img"[^>]*src="([^"]+)"/.exec(h) || /<img[^>]*src="([^"]+)"[^>]*id="img"/.exec(h);
+            if (m) resolved[idx] = { url: m[1].replace(/&amp;/g, '&'), headers: { Referer: u } };
+          } catch (e) { /* skip */ }
+        }
+      }
+      const workers = [];
+      for (let w = 0; w < Math.min(4, links.length); w++) workers.push(worker());
+      await Promise.all(workers);
+      const pages = resolved.filter(Boolean);
+      if (!pages.length) throw new Error('E-Hentai：图片地址解析失败');
+      return pages;
+    },
+  };
+}
+export const EHENTAI_SCRIPT = 'return (' + ehentaiSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
 /*                             内置目录元数据                                  */
 /* ========================================================================== */
 
@@ -961,6 +1596,86 @@ export const EXTRA_BUILTINS = [
     tags: ['漫画', '内置'],
     script: DM5_SCRIPT,
     config: { baseUrl: 'https://m.dm5.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'mangabz',
+    name: 'Mangabz',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置 Mangabz 漫画源：搜索、人气榜、最新更新、题材分类、章节与图集，章节图片自动解包。',
+    homepage: 'https://www.mangabz.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: MANGABZ_SCRIPT,
+    config: { baseUrl: 'https://www.mangabz.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'manhuaren',
+    name: '漫画人',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置漫画人（manhuaren.com）源：搜索、最热门、最近更新、连载/完结分类、章节与图集，章节图片自动解包。',
+    homepage: 'https://www.manhuaren.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: MANHUAREN_SCRIPT,
+    config: { baseUrl: 'https://www.manhuaren.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'wnacg',
+    name: '绅士漫画',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置绅士漫画（wnacg.com）源：搜索、推荐、更新、分类画廊与图集。',
+    homepage: 'https://www.wnacg.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: true,
+    tags: ['漫画', '内置', '绅士漫画'],
+    script: WNACG_SCRIPT,
+    config: { baseUrl: 'https://www.wnacg.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'nhentai',
+    name: 'Nhentai',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置 Nhentai 镜像源（nhentai.xxx）：搜索、最新、画廊与图集。',
+    homepage: 'https://nhentai.xxx',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: true,
+    tags: ['漫画', '内置', 'Nhentai'],
+    script: NHENTAI_SCRIPT,
+    config: { baseUrl: 'https://nhentai.xxx' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'ehentai',
+    name: 'E-Hentai',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置 E-Hentai（e-hentai.org）源：搜索、首页画廊、章节与图集（逐页解析原图地址）。',
+    homepage: 'https://e-hentai.org',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: true,
+    tags: ['漫画', '内置', 'E-Hentai'],
+    script: EHENTAI_SCRIPT,
+    config: { baseUrl: 'https://e-hentai.org' },
     builtin: true,
     enabled: true,
   },

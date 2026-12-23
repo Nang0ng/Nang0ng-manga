@@ -1253,6 +1253,12 @@ function topbar({ title = '', back: hasBack = false, right = '' } = {}) {
     + '<div class="topbar-right">' + right + '</div></header>';
 }
 
+function sourceBadge(b, mini) {
+  const name = (b && b.sourceName) ? String(b.sourceName) : '';
+  if (!name) return '';
+  return '<span class="badge src' + (mini ? ' mini' : '') + '">' + esc(name) + '</span>';
+}
+
 function bookCard(b) {
   const key = bookKeyOf(b);
   rememberBook(b);
@@ -1260,8 +1266,7 @@ function bookCard(b) {
   const nsfwTag = b.nsfw ? '<span class="badge kind-r18">R18</span>' : '';
   return '<div class="card" data-act="book" data-key="' + esc(key) + '">'
     + '<div class="cover-wrap"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt="" onerror="this.style.visibility=\'hidden\'">'
-    + kindTag + nsfwTag
-    + '<span class="badge src">' + esc(b.sourceName || '') + '</span></div>'
+    + kindTag + nsfwTag + sourceBadge(b) + '</div>'
     + '<div class="card-title">' + esc(b.title) + '</div>'
     + '<div class="card-sub">' + esc(b.author || '') + '</div>'
     + '</div>';
@@ -1396,7 +1401,7 @@ function viewShelf() {
         const p = rec.progress;
         const progText = p ? (p.chapterTitle || '') + (p.totalPages ? ' · 第 ' + (Math.min(p.pageIndex + 1, p.totalPages)) + '/' + p.totalPages + ' 页' : '') : '还没开始读';
         return '<div class="shelf-item">'
-          + '<div class="shelf-cover" data-act="book" data-key="' + esc(bookKeyOf(b)) + '"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt=""></div>'
+          + '<div class="shelf-cover" data-act="book" data-key="' + esc(bookKeyOf(b)) + '"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt="">' + sourceBadge(b, true) + '</div>'
           + '<div class="shelf-info" data-act="book" data-key="' + esc(bookKeyOf(b)) + '">'
           + '<div class="shelf-title ellipsis">' + esc(b.title) + '</div>'
           + '<div class="shelf-sub ellipsis">' + esc(b.author || '') + ' · ' + esc(b.sourceName || '') + '</div>'
@@ -1415,7 +1420,7 @@ function viewShelf() {
         if (h.book) rememberBook(h.book);
         const pos = h.totalPages ? '第 ' + Math.min((h.pageIndex || 0) + 1, h.totalPages) + '/' + h.totalPages + ' 页' : (h.ratio ? '读完 ' + Math.round((h.ratio || 0) * 100) + '%' : '');
         return '<div class="row" data-act="open-history" data-key="' + esc(h.key) + '">'
-          + '<div class="row-thumb"><img loading="lazy" src="' + esc(coverUrl(h.book)) + '" alt=""></div>'
+          + '<div class="row-thumb"><img loading="lazy" src="' + esc(coverUrl(h.book)) + '" alt="">' + sourceBadge(h.book, true) + '</div>'
           + '<div class="row-main"><div class="row-title ellipsis">' + esc(h.book ? h.book.title : h.key) + '</div>'
           + '<div class="row-sub ellipsis">' + esc(h.chapterTitle || '') + (pos ? ' · ' + esc(pos) : '') + '</div>'
           + '<div class="row-sub ellipsis">' + esc(nowText(h.updatedAt)) + '</div></div>'
@@ -1431,7 +1436,7 @@ function viewShelf() {
         if (m.book) rememberBook(m.book);
         const pos = m.total ? '第 ' + Math.min((m.pageIndex || 0) + 1, m.total) + '/' + m.total + ' 页' : (m.ratio ? '进度 ' + Math.round((m.ratio || 0) * 100) + '%' : '');
         return '<div class="row" data-act="open-mark" data-id="' + esc(m.id) + '">'
-          + '<div class="row-thumb"><img loading="lazy" src="' + esc(coverUrl(m.book)) + '" alt=""></div>'
+          + '<div class="row-thumb"><img loading="lazy" src="' + esc(coverUrl(m.book)) + '" alt="">' + sourceBadge(m.book, true) + '</div>'
           + '<div class="row-main"><div class="row-title ellipsis">' + esc(m.book ? m.book.title : '') + '</div>'
           + '<div class="row-sub ellipsis">' + esc(m.chapterTitle || '') + (pos ? ' · ' + esc(pos) : '') + '</div>'
           + '<div class="row-sub ellipsis">' + esc(nowText(m.createdAt)) + '</div></div>'
@@ -1524,7 +1529,7 @@ function viewDetail() {
     + '<div class="topbar-title ellipsis">' + esc(b.title) + '</div>'
     + '<div class="topbar-right"><span class="badge ' + (isNovel ? 'kind-novel' : '') + '">' + (isNovel ? '小说' : '漫画') + '</span></div></header>'
     + '<div class="detail-hero">'
-    + '<div class="detail-cover"><img src="' + esc(coverUrl(b)) + '" alt=""></div>'
+    + '<div class="detail-cover"><img src="' + esc(coverUrl(b)) + '" alt="">' + sourceBadge(b, true) + '</div>'
     + '<div class="detail-meta">'
     + '<div class="d-title">' + esc(b.title) + '</div>'
     + '<div class="d-sub">' + esc(b.author || '佚名') + '</div>'

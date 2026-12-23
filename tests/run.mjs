@@ -391,7 +391,7 @@ await testAsync('离线示例源可用', async () => {
 
 test('新内置源已注册并默认启用', () => {
   const list = builtinPlugins();
-  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5']) {
+  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5', 'mangabz', 'manhuaren', 'wnacg', 'nhentai', 'ehentai']) {
     const p = list.find((x) => x.id === id);
     assert.ok(p, '缺少内置源 ' + id);
     assert.equal(p.builtin, true);
@@ -400,6 +400,12 @@ test('新内置源已注册并默认启用', () => {
   const jm = list.find((x) => x.id === 'jm');
   assert.equal(jm.nsfw, true);
   assert.ok(jm.config.apiHost.includes('cdnutc'));
+  for (const id of ['wnacg', 'nhentai', 'ehentai']) {
+    assert.equal(list.find((x) => x.id === id).nsfw, true, id + ' 应标记 nsfw');
+  }
+  for (const id of ['mangabz', 'manhuaren']) {
+    assert.equal(list.find((x) => x.id === id).nsfw, false, id + ' 应标记非 nsfw');
+  }
 });
 
 test('normalizePages 保留 decode 信息', () => {
