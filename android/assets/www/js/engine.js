@@ -6,6 +6,7 @@ import {
   encodeShareCode, encodePackShareCode, decodeAny, serializePlugin,
   validatePlugin, classifyNsfw, isNsfwText, PLUGIN_SCHEMA, PACK_SCHEMA,
 } from './core.js';
+import { EXTRA_BUILTINS } from './sources.js';
 
 export const STORAGE_KEY = 'ng.plugins.v1';
 
@@ -943,7 +944,7 @@ const BUILTINS = [
     builtin: true,
     enabled: false,
   },
-];
+].concat(EXTRA_BUILTINS);
 
 export function builtinPlugins() {
   return BUILTINS.map((p) => {
@@ -1251,9 +1252,12 @@ export function normalizePages(raw) {
   let list = raw;
   if (list && typeof list === 'object' && !Array.isArray(list) && Array.isArray(list.pages)) list = list.pages;
   return asArray(list)
-    .map((p) => (typeof p === 'string'
-      ? { url: p, headers: {} }
-      : { url: String((p && p.url) || ''), headers: (p && p.headers) || {} }))
+    .map((p) => {
+      if (typeof p === 'string') return { url: p, headers: {} };
+      const out = { url: String((p && p.url) || ''), headers: (p && p.headers) || {} };
+      if (p && p.decode && typeof p.decode === 'object') out.decode = p.decode;
+      return out;
+    })
     .filter((p) => /^(https?:|data:image\/)/i.test(p.url));
 }
 

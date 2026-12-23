@@ -1,0 +1,967 @@
+// 南宫漫画 / 额外内置来源（开箱即用，自动内置启用）
+// 每个来源脚本是一个自包含函数，导出时序列化为插件 script 字符串。
+
+/* ========================================================================== */
+/*                         禁漫天堂 (JM / 18comic 系)                          */
+/* ========================================================================== */
+
+function jmSource(ctx) {
+  const API_SECRET = '185Hcomic3PAPP7R';
+  const CONTENT_SECRET = '18comicAPPContent';
+  const APP_VER = '2.1.15';
+  const DEF_API = ['www.cdnutc.club', 'www.cdnutc.cc', 'www.cdngwc.net', 'www.cdngwc.club', 'www.cdnutc.me'];
+  const DEF_IMG = [
+    'cdn-msp.jmapiproxy1.cc', 'cdn-msp.jmapiproxy2.cc', 'cdn-msp.jmapiproxy3.cc', 'cdn-msp2.jmapiproxy3.cc',
+    'cdn-msp.jmdanjonproxy.vip', 'cdn-msp2.jmdanjonproxy.vip', 'cdn-msp.jmdanjonproxy.xyz', 'cdn-msp12.jmdanjonproxy.xyz',
+  ];
+  const cfg = ctx.config || {};
+  const cleanHost = function (s) { return String(s || '').trim().replace(/^https?:\/\//i, '').replace(/\/+$/, ''); };
+  const splitHosts = function (raw, def) {
+    const out = [];
+    String(raw || '').split(/[\s,]+/).forEach(function (x) {
+      const v = cleanHost(x);
+      if (v && out.indexOf(v) < 0) out.push(v);
+    });
+    return out.length ? out : def.slice();
+  };
+  const apiHosts = splitHosts(cfg.apiHost || cfg.baseUrl, DEF_API);
+  const imgHosts = splitHosts(cfg.imgHosts || cfg.imageHost, DEF_IMG);
+  const imgHost = imgHosts[0];
+
+  /* ---------- md5 ---------- */
+  function md5hex(str) {
+    const bytes = new TextEncoder().encode(String(str));
+    const len = bytes.length;
+    const withPad = (((len + 8) >> 6) + 1) * 64;
+    const buf = new Uint8Array(withPad);
+    buf.set(bytes);
+    buf[len] = 0x80;
+    const dv = new DataView(buf.buffer);
+    dv.setUint32(withPad - 8, (len * 8) >>> 0, true);
+    dv.setUint32(withPad - 4, Math.floor((len * 8) / 4294967296), true);
+    let a0 = 0x67452301, b0 = 0xefcdab89, c0 = 0x98badcfe, d0 = 0x10325476;
+    const S = [7,12,17,22,7,12,17,22,7,12,17,22,7,12,17,22,5,9,14,20,5,9,14,20,5,9,14,20,5,9,14,20,4,11,16,23,4,11,16,23,4,11,16,23,4,11,16,23,6,10,15,21,6,10,15,21,6,10,15,21,6,10,15,21];
+    const K = new Uint32Array(64);
+    for (let i = 0; i < 64; i++) K[i] = Math.floor(Math.abs(Math.sin(i + 1)) * 4294967296) >>> 0;
+    for (let off = 0; off < withPad; off += 64) {
+      const M = new Uint32Array(16);
+      for (let i = 0; i < 16; i++) M[i] = dv.getUint32(off + i * 4, true);
+      let A = a0, B = b0, C = c0, D = d0;
+      for (let i = 0; i < 64; i++) {
+        let F, g;
+        if (i < 16) { F = (B & C) | (~B & D); g = i; }
+        else if (i < 32) { F = (D & B) | (~D & C); g = (5 * i + 1) & 15; }
+        else if (i < 48) { F = B ^ C ^ D; g = (3 * i + 5) & 15; }
+        else { F = C ^ (B | ~D); g = (7 * i) & 15; }
+        F = (F + A + K[i] + M[g]) >>> 0;
+        A = D; D = C; C = B;
+        B = (B + (((F << S[i]) | (F >>> (32 - S[i]))) >>> 0)) >>> 0;
+      }
+      a0 = (a0 + A) >>> 0; b0 = (b0 + B) >>> 0; c0 = (c0 + C) >>> 0; d0 = (d0 + D) >>> 0;
+    }
+    const out = new Uint8Array(16);
+    const odv = new DataView(out.buffer);
+    odv.setUint32(0, a0, true); odv.setUint32(4, b0, true); odv.setUint32(8, c0, true); odv.setUint32(12, d0, true);
+    let hex = '';
+    for (let i = 0; i < 16; i++) hex += (out[i] < 16 ? '0' : '') + out[i].toString(16);
+    return hex;
+  }
+
+  /* ---------- AES-256-ECB ---------- */
+  function xtime(a) { return ((a << 1) ^ ((a & 0x80) ? 0x1b : 0)) & 0xff; }
+  function gfMul(a, b) {
+    let p = 0;
+    for (let i = 0; i < 8; i++) {
+      if (b & 1) p ^= a;
+      const hi = a & 0x80;
+      a = (a << 1) & 0xff;
+      if (hi) a ^= 0x1b;
+      b >>= 1;
+    }
+    return p;
+  }
+  const SBOX = new Uint8Array(256);
+  const ISBOX = new Uint8Array(256);
+  (function () {
+    const rotl8 = function (x, n) { return ((x << n) | (x >> (8 - n))) & 0xff; };
+    for (let i = 0; i < 256; i++) {
+      let inv = 0;
+      if (i !== 0) { let r = 1; for (let k = 0; k < 254; k++) r = gfMul(r, i); inv = r; }
+      const b = inv;
+      SBOX[i] = (b ^ rotl8(b, 1) ^ rotl8(b, 2) ^ rotl8(b, 3) ^ rotl8(b, 4) ^ 0x63) & 0xff;
+    }
+    for (let i = 0; i < 256; i++) ISBOX[SBOX[i]] = i;
+  })();
+  function subWord(w) {
+    return (((SBOX[(w >>> 24) & 0xff] << 24) | (SBOX[(w >>> 16) & 0xff] << 16) | (SBOX[(w >>> 8) & 0xff] << 8) | SBOX[w & 0xff]) >>> 0);
+  }
+  function rotWord(w) { return ((w << 8) | (w >>> 24)) >>> 0; }
+  function expand256(key) {
+    const Nk = 8, Nr = 14;
+    const w = new Uint32Array(4 * (Nr + 1));
+    for (let i = 0; i < Nk; i++) w[i] = ((key[4 * i] << 24) | (key[4 * i + 1] << 16) | (key[4 * i + 2] << 8) | key[4 * i + 3]) >>> 0;
+    let rcon = 1;
+    for (let i = Nk; i < 4 * (Nr + 1); i++) {
+      let t = w[i - 1];
+      if (i % Nk === 0) { t = (subWord(rotWord(t)) ^ (rcon << 24)) >>> 0; rcon = xtime(rcon); }
+      else if (i % Nk === 4) { t = subWord(t); }
+      w[i] = (w[i - Nk] ^ t) >>> 0;
+    }
+    return w;
+  }
+  function invMixColumns(s) {
+    for (let c = 0; c < 4; c++) {
+      const i = c * 4;
+      const a0 = s[i], a1 = s[i + 1], a2 = s[i + 2], a3 = s[i + 3];
+      s[i] = gfMul(a0, 14) ^ gfMul(a1, 11) ^ gfMul(a2, 13) ^ gfMul(a3, 9);
+      s[i + 1] = gfMul(a0, 9) ^ gfMul(a1, 14) ^ gfMul(a2, 11) ^ gfMul(a3, 13);
+      s[i + 2] = gfMul(a0, 13) ^ gfMul(a1, 9) ^ gfMul(a2, 14) ^ gfMul(a3, 11);
+      s[i + 3] = gfMul(a0, 11) ^ gfMul(a1, 13) ^ gfMul(a2, 9) ^ gfMul(a3, 14);
+    }
+  }
+  function aesDecryptBlock(block, w) {
+    const rk = function (round) {
+      for (let c = 0; c < 4; c++) {
+        const wv = w[round * 4 + c];
+        const idx = c * 4;
+        block[idx] ^= (wv >>> 24) & 0xff;
+        block[idx + 1] ^= (wv >>> 16) & 0xff;
+        block[idx + 2] ^= (wv >>> 8) & 0xff;
+        block[idx + 3] ^= wv & 0xff;
+      }
+    };
+    rk(14);
+    for (let round = 13; round >= 1; round--) {
+      const t = new Uint8Array(16);
+      for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) t[c * 4 + r] = block[((c - r + 4) & 3) * 4 + r];
+      for (let i = 0; i < 16; i++) block[i] = ISBOX[t[i]];
+      rk(round);
+      invMixColumns(block);
+    }
+    const t = new Uint8Array(16);
+    for (let r = 0; r < 4; r++) for (let c = 0; c < 4; c++) t[c * 4 + r] = block[((c - r + 4) & 3) * 4 + r];
+    for (let i = 0; i < 16; i++) block[i] = ISBOX[t[i]];
+    rk(0);
+    return block;
+  }
+  function aes256Decrypt(key, data) {
+    const w = expand256(key);
+    const out = new Uint8Array(data.length);
+    for (let off = 0; off < data.length; off += 16) {
+      const block = new Uint8Array(16);
+      for (let i = 0; i < 16; i++) block[i] = data[off + i] || 0;
+      aesDecryptBlock(block, w);
+      out.set(block, off);
+    }
+    return out;
+  }
+  function b64bytes(str) {
+    if (typeof atob === 'function') {
+      const bin = atob(String(str));
+      const out = new Uint8Array(bin.length);
+      for (let i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i) & 255;
+      return out;
+    }
+    return new Uint8Array(Buffer.from(String(str), 'base64'));
+  }
+  function decryptData(b64, ts) {
+    const bytes = b64bytes(b64);
+    const keyStr = md5hex(String(ts) + API_SECRET);
+    const key = new Uint8Array(32);
+    for (let i = 0; i < 32; i++) key[i] = keyStr.charCodeAt(i) & 255;
+    const out = aes256Decrypt(key, bytes);
+    let len = out.length;
+    const pad = out[len - 1];
+    if (pad >= 1 && pad <= 16) len -= pad;
+    const text = new TextDecoder('utf-8').decode(out.subarray(0, len));
+    return JSON.parse(text);
+  }
+
+  /* ---------- 线路健康 / 竞速 ---------- */
+  const ROAD_KEY = 'ng.roads.jm.v1';
+  let road = {};
+  try { road = JSON.parse((ctx.store && ctx.store.get && ctx.store.get(ROAD_KEY)) || '{}') || {}; } catch (e) { road = {}; }
+  if (!road.api || apiHosts.indexOf(road.api) < 0) road.api = '';
+  function saveRoad() {
+    try { if (ctx.store && ctx.store.set) ctx.store.set(ROAD_KEY, JSON.stringify(road)); } catch (e) { /* ignore */ }
+  }
+  function orderHosts() {
+    if (!road.api) return apiHosts.slice();
+    return [road.api].concat(apiHosts.filter(function (h) { return h !== road.api; }));
+  }
+  async function request(host, path, params, opts) {
+    opts = opts || {};
+    const t = Math.floor(Date.now() / 1000);
+    const headers = {
+      token: md5hex(String(t) + (opts.secret || API_SECRET)),
+      tokenparam: t + ',' + APP_VER,
+      Accept: opts.html ? 'text/html,*/*' : 'application/json',
+    };
+    const keys = Object.keys(params || {});
+    const qs = keys.length ? '?' + keys.map(function (k) { return encodeURIComponent(k) + '=' + encodeURIComponent(params[k]); }).join('&') : '';
+    const url = 'https://' + host + path + qs;
+    const text = await ctx.getText(url, { headers: headers, timeout: opts.timeout || 8000 });
+    if (opts.html) return text;
+    let raw;
+    try { raw = JSON.parse(text); } catch (e) { throw new Error('JM 返回不是 JSON'); }
+    if (!raw || raw.code !== 200) {
+      const msg = raw && (raw.errorMsg || raw.error_msg || raw.msg || raw.message);
+      throw new Error(String(msg || 'JM 接口异常'));
+    }
+    const data = raw.data;
+    if (typeof data === 'string' && data) {
+      if (!/^[\x20-\x7e]+$/.test(data)) return data;
+      return decryptData(data, t);
+    }
+    return data;
+  }
+  async function tryHost(host, path, params, opts) {
+    const r = await request(host, path, params, opts);
+    if (road.api !== host) { road.api = host; saveRoad(); }
+    return r;
+  }
+  function race(hosts, path, params, opts) {
+    return new Promise(function (resolve, reject) {
+      let left = hosts.length, done = false, lastErr = null;
+      if (!left) { reject(new Error('JM 接口线路异常')); return; }
+      hosts.forEach(function (h) {
+        tryHost(h, path, params, opts).then(function (v) {
+          if (done) return;
+          done = true;
+          resolve(v);
+        }, function (e) {
+          lastErr = e || lastErr;
+          left--;
+          if (left <= 0 && !done) { done = true; reject(lastErr || new Error('JM 接口线路异常')); }
+        });
+      });
+    });
+  }
+  function hedge(first, rest, path, params, opts) {
+    return new Promise(function (resolve, reject) {
+      let done = false, timer = null, started = false, firstDone = false, restErr = null;
+      const win = function (v) { if (done) return; done = true; if (timer) clearTimeout(timer); resolve(v); };
+      const finalFail = function (e) { if (done) return; done = true; if (timer) clearTimeout(timer); reject(e || new Error('JM 接口线路异常')); };
+      const startRest = function () {
+        if (started || done) return;
+        started = true;
+        if (timer) { clearTimeout(timer); timer = null; }
+        race(rest, path, params, opts).then(win, function (e) { restErr = e; if (firstDone) finalFail(e); });
+      };
+      timer = setTimeout(function () { if (!done) startRest(); }, 900);
+      tryHost(first, path, params, opts).then(win, function (e) {
+        firstDone = true;
+        if (done) return;
+        startRest();
+        if (started && restErr) finalFail(restErr);
+      });
+    });
+  }
+  function api(path, params, opts) {
+    const list = orderHosts();
+    if (road.api && list.length > 1) return hedge(list[0], list.slice(1), path, params, opts);
+    return race(list, path, params, opts);
+  }
+
+  /* ---------- 数据映射 ---------- */
+  function coverOf(id) { return 'https://' + imgHost + '/media/albums/' + id + '_3x4.jpg'; }
+  function mapComic(c) {
+    if (!c) return null;
+    const id = String(c.id !== undefined && c.id !== null ? c.id : '');
+    if (!id) return null;
+    const tags = [];
+    if (c.category && c.category.title) tags.push(String(c.category.title));
+    const sub = c.category_sub && c.category_sub.title ? String(c.category_sub.title) : '';
+    if (sub && tags.indexOf(sub) < 0 && sub !== 'null') tags.push(sub);
+    return {
+      id: id,
+      title: String(c.name || c.title || ('JM' + id)),
+      author: String(c.author || ''),
+      cover: String(c.image || '') || coverOf(id),
+      description: String(c.description || ''),
+      tags: tags,
+    };
+  }
+  function toList(d) {
+    let arr = [];
+    if (Array.isArray(d)) arr = d;
+    else if (d && Array.isArray(d.content)) arr = d.content;
+    else if (d && Array.isArray(d.list)) arr = d.list;
+    return arr.map(mapComic).filter(Boolean);
+  }
+  function scrambleNum(scrambleId, aid, fname) {
+    const sid = parseInt(scrambleId, 10) || 0;
+    const id = parseInt(aid, 10) || 0;
+    if (id < sid) return 0;
+    if (id < 268850) return 10;
+    const name = String(fname || '');
+    if (/\.gif$/i.test(name)) return 0;
+    const base = name.replace(/\.[^.]+$/, '');
+    const x = id < 421926 ? 10 : 8;
+    const h = md5hex(String(id) + base);
+    return (h.charCodeAt(h.length - 1) % x) * 2 + 2;
+  }
+  async function getScramble(photoId) {
+    const list = orderHosts();
+    for (let i = 0; i < list.length; i++) {
+      try {
+        const text = await request(list[i], '/chapter_view_template', {
+          id: photoId, mode: 'vertical', page: '0', app_img_shunt: '1', express: 'off', v: String(Date.now()),
+        }, { html: true, secret: CONTENT_SECRET });
+        const m = /var\s+scramble_id\s*=\s*(\d+)/.exec(String(text || ''));
+        if (m) {
+          if (road.api !== list[i]) { road.api = list[i]; saveRoad(); }
+          return m[1];
+        }
+      } catch (e) { /* try next */ }
+    }
+    return '220980';
+  }
+
+  return {
+    async search(keyword, page) {
+      const d = await api('/search', { main_tag: 0, search_query: String(keyword || ''), page: page || 1, o: 'mr', t: 'a' });
+      if (d && d.redirect_aid) {
+        const id = String(d.redirect_aid);
+        return [{ id: id, title: String(keyword || ('JM' + id)), author: '', cover: coverOf(id), description: '', tags: [] }];
+      }
+      return toList(d);
+    },
+    async hot(page) {
+      const d = await api('/categories/filter', { page: page || 1, order: '', c: '0', o: 'mv' });
+      return toList(d);
+    },
+    async latest(page) {
+      const d = await api('/latest', { page: Math.max(0, (Number(page) || 1) - 1) });
+      return toList(d);
+    },
+    async categories() {
+      try {
+        const d = await api('/categories', {});
+        const list = (d && d.categories) || [];
+        return list.map(function (c) { return { id: String(c.id), name: String(c.name || c.title || ('分类' + c.id)) }; });
+      } catch (e) {
+        return [
+          { id: '0', name: '最新A漫' }, { id: '1', name: '同人' }, { id: '2', name: '單本' },
+          { id: '3', name: '短篇' }, { id: '4', name: '其他類' }, { id: '5', name: '韓漫' },
+        ];
+      }
+    },
+    async category(id, page) {
+      const d = await api('/categories/filter', { page: page || 1, order: '', c: String(id), o: 'mv' });
+      return toList(d);
+    },
+    async chapters(albumId, manga) {
+      let aid = String(albumId);
+      let d = await api('/album', { id: aid });
+      const sid = d && d.series_id !== undefined && d.series_id !== null ? String(d.series_id) : '';
+      if (sid && sid !== '0' && sid !== aid) {
+        try {
+          const parent = await api('/album', { id: sid });
+          if (parent && parent.name) { d = parent; aid = sid; }
+        } catch (e) { /* keep */ }
+      }
+      const series = Array.isArray(d && d.series) ? d.series.slice() : [];
+      if (!series.length) {
+        return [{ id: String(d && d.id !== undefined ? d.id : aid), title: String((d && d.name) || '第1话'), number: 1 }];
+      }
+      series.sort(function (a, b) { return Number(a.sort || 0) - Number(b.sort || 0); });
+      const seen = {};
+      const out = [];
+      series.forEach(function (s) {
+        const id = String(s && s.id !== undefined ? s.id : '');
+        if (!id || seen[id]) return;
+        seen[id] = true;
+        out.push({ id: id, title: String((s && s.name) || ('第' + (out.length + 1) + '话')), number: out.length + 1 });
+      });
+      return out;
+    },
+    async pages(chapterId, chapter) {
+      const d = await api('/chapter', { id: String(chapterId) });
+      const photoId = String((d && d.id !== undefined && d.id !== null) ? d.id : chapterId);
+      const images = Array.isArray(d && d.images) ? d.images : [];
+      if (!images.length) throw new Error('JM 章节没有图片（可能需要登录或该章节受限）');
+      let scramble = '220980';
+      try { scramble = await getScramble(photoId); } catch (e) { /* 用默认 scramble_id */ }
+      const v = Math.floor(Date.now() / 1000);
+      const referer = 'https://' + apiHosts[0] + '/';
+      return images.map(function (f) {
+        const fname = String(f || '');
+        const url = /^https?:/i.test(fname)
+          ? fname
+          : ('https://' + imgHost + '/media/photos/' + photoId + '/' + fname + '?v=' + v);
+        return {
+          url: url,
+          headers: { Referer: referer, 'X-Requested-With': 'com.JMComic3.app' },
+          decode: { kind: 'jm', num: scrambleNum(scramble, photoId, fname) },
+        };
+      });
+    },
+  };
+}
+export const JM_SCRIPT = 'return (' + jmSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                  漫画柜                                     */
+/* ========================================================================== */
+
+function manhuaguiSource(ctx) {
+  const cfg = ctx.config || {};
+  const BASE = String(cfg.baseUrl || 'https://www.manhuagui.com').replace(/\/+$/, '');
+  const HOSTS = String(cfg.imgHosts || 'eu,eu1,eu2,i,us,us1,us2,us3').split(',').map(function (s) { return s.trim(); }).filter(Boolean);
+  const H = { Referer: BASE + '/', Accept: 'text/html,*/*', Cookie: 'fromMobile=1' };
+  const CATS = [
+    ['rexue', '热血'], ['maoxian', '冒险'], ['mohuan', '魔幻'], ['shengui', '神鬼'], ['gaoxiao', '搞笑'], ['mengxi', '萌系'],
+    ['aiqing', '爱情'], ['kehuan', '科幻'], ['mofa', '魔法'], ['gedou', '格斗'], ['wuxia', '武侠'], ['jizhan', '机战'],
+    ['zhanzheng', '战争'], ['jingji', '竞技'], ['tiyu', '体育'], ['xiaoyuan', '校园'], ['shenghuo', '生活'], ['lizhi', '励志'],
+    ['lishi', '历史'], ['weiniang', '伪娘'], ['zhainan', '宅男'], ['funv', '腐女'], ['danmei', '耽美'], ['baihe', '百合'],
+    ['hougong', '后宫'], ['zhiyu', '治愈'], ['meishi', '美食'], ['tuili', '推理'], ['xuanyi', '悬疑'], ['kongbu', '恐怖'],
+    ['sige', '四格'], ['zhichang', '职场'], ['zhentan', '侦探'],
+  ];
+
+  /* LZString（漫画柜章节页的字典是 lz-string base64 压缩） */
+  var LZString=function(){var r=String.fromCharCode,o="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/=",n="ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+-$",e={};function t(r,o){if(!e[r]){e[r]={};for(var n=0;n<r.length;n++)e[r][r.charAt(n)]=n}return e[r][o]}var i={compressToBase64:function(r){if(null==r)return"";var n=i._compress(r,6,function(r){return o.charAt(r)});switch(n.length%4){default:case 0:return n;case 1:return n+"===";case 2:return n+"==";case 3:return n+"="}},decompressFromBase64:function(r){return null==r?"":""==r?null:i._decompress(r.length,32,function(n){return t(o,r.charAt(n))})},compressToUTF16:function(o){return null==o?"":i._compress(o,15,function(o){return r(o+32)})+" "},decompressFromUTF16:function(r){return null==r?"":""==r?null:i._decompress(r.length,16384,function(o){return r.charCodeAt(o)-32})},compressToUint8Array:function(r){for(var o=i.compress(r),n=new Uint8Array(2*o.length),e=0,t=o.length;e<t;e++){var s=o.charCodeAt(e);n[2*e]=s>>>8,n[2*e+1]=s%256}return n},decompressFromUint8Array:function(o){if(null==o)return i.decompress(o);for(var n=new Array(o.length/2),e=0,t=n.length;e<t;e++)n[e]=256*o[2*e]+o[2*e+1];var s=[];return n.forEach(function(o){s.push(r(o))}),i.decompress(s.join(""))},compressToEncodedURIComponent:function(r){return null==r?"":i._compress(r,6,function(r){return n.charAt(r)})},decompressFromEncodedURIComponent:function(r){return null==r?"":""==r?null:(r=r.replace(/ /g,"+"),i._decompress(r.length,32,function(o){return t(n,r.charAt(o))}))},compress:function(o){return i._compress(o,16,function(o){return r(o)})},_compress:function(r,o,n){if(null==r)return"";var e,t,i,s={},u={},a="",p="",c="",l=2,f=3,h=2,d=[],m=0,v=0;for(i=0;i<r.length;i+=1)if(a=r.charAt(i),Object.prototype.hasOwnProperty.call(s,a)||(s[a]=f++,u[a]=!0),p=c+a,Object.prototype.hasOwnProperty.call(s,p))c=p;else{if(Object.prototype.hasOwnProperty.call(u,c)){if(c.charCodeAt(0)<256){for(e=0;e<h;e++)m<<=1,v==o-1?(v=0,d.push(n(m)),m=0):v++;for(t=c.charCodeAt(0),e=0;e<8;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1}else{for(t=1,e=0;e<h;e++)m=m<<1|t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t=0;for(t=c.charCodeAt(0),e=0;e<16;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1}0==--l&&(l=Math.pow(2,h),h++),delete u[c]}else for(t=s[c],e=0;e<h;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1;0==--l&&(l=Math.pow(2,h),h++),s[p]=f++,c=String(a)}if(""!==c){if(Object.prototype.hasOwnProperty.call(u,c)){if(c.charCodeAt(0)<256){for(e=0;e<h;e++)m<<=1,v==o-1?(v=0,d.push(n(m)),m=0):v++;for(t=c.charCodeAt(0),e=0;e<8;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1}else{for(t=1,e=0;e<h;e++)m=m<<1|t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t=0;for(t=c.charCodeAt(0),e=0;e<16;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1}0==--l&&(l=Math.pow(2,h),h++),delete u[c]}else for(t=s[c],e=0;e<h;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1;0==--l&&(l=Math.pow(2,h),h++)}for(t=2,e=0;e<h;e++)m=m<<1|1&t,v==o-1?(v=0,d.push(n(m)),m=0):v++,t>>=1;for(;;){if(m<<=1,v==o-1){d.push(n(m));break}v++}return d.join("")},decompress:function(r){return null==r?"":""==r?null:i._decompress(r.length,32768,function(o){return r.charCodeAt(o)})},_decompress:function(o,n,e){var t,i,s,u,a,p,c,l=[],f=4,h=4,d=3,m="",v=[],g={val:e(0),position:n,index:1};for(t=0;t<3;t+=1)l[t]=t;for(s=0,a=Math.pow(2,2),p=1;p!=a;)u=g.val&g.position,g.position>>=1,0==g.position&&(g.position=n,g.val=e(g.index++)),s|=(u>0?1:0)*p,p<<=1;switch(s){case 0:for(s=0,a=Math.pow(2,8),p=1;p!=a;)u=g.val&g.position,g.position>>=1,0==g.position&&(g.position=n,g.val=e(g.index++)),s|=(u>0?1:0)*p,p<<=1;c=r(s);break;case 1:for(s=0,a=Math.pow(2,16),p=1;p!=a;)u=g.val&g.position,g.position>>=1,0==g.position&&(g.position=n,g.val=e(g.index++)),s|=(u>0?1:0)*p,p<<=1;c=r(s);break;case 2:return""}for(l[3]=c,i=c,v.push(c);;){if(g.index>o)return"";for(s=0,a=Math.pow(2,d),p=1;p!=a;)u=g.val&g.position,g.position>>=1,0==g.position&&(g.position=n,g.val=e(g.index++)),s|=(u>0?1:0)*p,p<<=1;switch(c=s){case 0:for(s=0,a=Math.pow(2,8),p=1;p!=a;)u=g.val&g.position,g.position>>=1,0==g.position&&(g.position=n,g.val=e(g.index++)),s|=(u>0?1:0)*p,p<<=1;l[h++]=r(s),c=h-1,f--;break;case 1:for(s=0,a=Math.pow(2,16),p=1;p!=a;)u=g.val&g.position,g.position>>=1,0==g.position&&(g.position=n,g.val=e(g.index++)),s|=(u>0?1:0)*p,p<<=1;l[h++]=r(s),c=h-1,f--;break;case 2:return v.join("")}if(0==f&&(f=Math.pow(2,d),d++),l[c])m=l[c];else{if(c!==h)return null;m=i+i.charAt(0)}v.push(m),l[h++]=i+m.charAt(0),i=m,0==--f&&(f=Math.pow(2,d),d++)}}};return i}();
+
+  function abs(u) {
+    const s = String(u || '');
+    if (!s) return '';
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    if (/^https?:/i.test(s)) return s.replace(/^http:/i, 'https:');
+    if (s.charAt(0) === '/') return BASE + s;
+    return BASE + '/' + s;
+  }
+  async function fetchHtml(url, referer) {
+    const headers = { Referer: referer || (BASE + '/'), Accept: 'text/html,*/*', Cookie: 'fromMobile=1' };
+    return await ctx.getText(url, { headers: headers, timeout: 15000 });
+  }
+  function parseList(html) {
+    const out = [];
+    const seen = {};
+    const re = /<a[^>]*class="(?:bcover|cover)"[^>]*>/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const tag = m[0];
+      const hrefM = /href="([^"]+)"/i.exec(tag);
+      if (!hrefM) continue;
+      const idM = /\/comic\/(\d+)\//.exec(hrefM[1]);
+      if (!idM) continue;
+      const id = idM[1];
+      if (seen[id]) continue;
+      seen[id] = true;
+      const rest = html.slice(m.index, m.index + 700);
+      const imgM = /<img[^>]*src="([^"]*)"/i.exec(rest);
+      const titleM = /title="([^"]*)"/i.exec(tag);
+      const title = titleM ? titleM[1] : '';
+      out.push({
+        id: id,
+        title: title || ('漫画 ' + id),
+        cover: imgM ? abs(imgM[1]) : ('https://cf.mhgui.com/cpic/b/' + id + '.jpg'),
+        author: '', description: '', tags: [],
+      });
+    }
+    return out;
+  }
+  function decodeChapter(html) {
+    const scripts = html.match(/<script[\s\S]*?<\/script>/g) || [];
+    let code = '';
+    for (let i = 0; i < scripts.length; i++) {
+      if (scripts[i].indexOf('function(p,a,c,k,e,d)') >= 0) { code = scripts[i]; break; }
+    }
+    if (!code) throw new Error('漫画柜章节数据未找到');
+    const m = /\}\(([\s\S]*?),(\d+),(\d+),'([A-Za-z0-9+/=]+)'/.exec(code);
+    if (!m) throw new Error('漫画柜章节数据解析失败');
+    const dictStr = LZString.decompressFromBase64(m[4]);
+    const dict = String(dictStr || '').split('|');
+    let p = m[1].replace(/\\'/g, "'");
+    const a = Number(m[2]);
+    let c = Number(m[3]);
+    const e = function (n) {
+      return (n < a ? '' : e(Math.floor(n / a))) + ((n = n % a) > 35 ? String.fromCharCode(n + 29) : n.toString(36));
+    };
+    while (c--) {
+      if (dict[c]) p = p.replace(new RegExp('\\b' + e(c) + '\\b', 'g'), dict[c]);
+    }
+    const i = p.indexOf('{');
+    const j = p.lastIndexOf('}');
+    if (i < 0 || j <= i) throw new Error('漫画柜章节数据为空');
+    return JSON.parse(p.slice(i, j + 1));
+  }
+
+  return {
+    async search(keyword, page) {
+      const url = BASE + '/s/' + encodeURIComponent(String(keyword || '')) + '.html';
+      return parseList(await fetchHtml(url));
+    },
+    async hot(page) {
+      if ((Number(page) || 1) > 1) return [];
+      const html = await fetchHtml(BASE + '/rank/');
+      const out = [];
+      const re = /<td[^>]*class="rank-title"[^>]*><h5><a href="\/comic\/(\d+)\/">([^<]*)<\/a>/g;
+      let m;
+      while ((m = re.exec(html))) {
+        out.push({ id: m[1], title: m[2].trim(), cover: 'https://cf.mhgui.com/cpic/b/' + m[1] + '.jpg', author: '', description: '', tags: [] });
+      }
+      return out;
+    },
+    async latest(page) {
+      if ((Number(page) || 1) > 1) return [];
+      return parseList(await fetchHtml(BASE + '/update/'));
+    },
+    async categories() {
+      return CATS.map(function (c) { return { id: c[0], name: c[1] }; });
+    },
+    async category(id, page) {
+      const p = Number(page) || 1;
+      const url = BASE + '/list/' + encodeURIComponent(String(id)) + '/' + (p > 1 ? 'index_p' + p + '.html' : '');
+      return parseList(await fetchHtml(url));
+    },
+    async chapters(mangaId, manga) {
+      const bid = String(mangaId);
+      const html = await fetchHtml(BASE + '/comic/' + bid + '/');
+      const re = /<a[^>]*href="\/comic\/(\d+)\/(\d+)\.html"[^>]*>/g;
+      const map = {};
+      let m;
+      while ((m = re.exec(html))) {
+        if (m[1] !== bid) continue;
+        const cid = m[2];
+        const tag = m[0];
+        const rest = html.slice(m.index, m.index + 500);
+        const tm = /title="([^"]*)"/.exec(tag);
+        let title = tm ? tm[1] : '';
+        if (!title) {
+          const inner = /^<a[^>]*>([^<]*)</.exec(rest);
+          title = inner ? inner[1].trim() : '';
+        }
+        if (!map[cid] || (title && title.length > map[cid].length)) map[cid] = title || ('第' + cid + '话');
+      }
+      const list = Object.keys(map).sort(function (a, b) { return Number(a) - Number(b); }).map(function (cid, i) {
+        return { id: cid, title: map[cid], number: i + 1, extra: { bid: bid } };
+      });
+      if (!list.length) throw new Error('漫画柜章节列表为空');
+      return list;
+    },
+    async pages(chapterId, chapter) {
+      const bid = chapter && chapter.extra && chapter.extra.bid;
+      if (!bid) throw new Error('缺少书籍编号');
+      const pageUrl = BASE + '/comic/' + bid + '/' + chapterId + '.html';
+      const html = await fetchHtml(pageUrl);
+      const data = decodeChapter(html);
+      const files = Array.isArray(data.files) ? data.files : [];
+      if (!files.length) throw new Error('漫画柜章节没有图片');
+      const path = String(data.path || '');
+      const sl = data.sl || {};
+      const q = Object.keys(sl).map(function (k) { return k + '=' + encodeURIComponent(sl[k]); }).join('&');
+      const host = HOSTS[0] || 'eu';
+      const base = 'https://' + host + '.hamreus.com' + encodeURI(path);
+      return files.map(function (f) {
+        let u = base + encodeURIComponent(String(f));
+        if (q) u += '?' + q;
+        return { url: u, headers: { Referer: pageUrl } };
+      });
+    },
+  };
+}
+export const MANHUAGUI_SCRIPT = 'return (' + manhuaguiSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                  看漫画                                     */
+/* ========================================================================== */
+
+function kanmanSource(ctx) {
+  const BASE = 'https://m.kanman.com';
+  const H = { Referer: BASE + '/', Accept: 'text/html,application/json,*/*' };
+
+  async function fetchText(url) {
+    try { return await ctx.getText(url, { headers: H, timeout: 15000 }); }
+    catch (e) {
+      await new Promise(function (r) { setTimeout(r, 500); });
+      return await ctx.getText(url, { headers: H, timeout: 15000 });
+    }
+  }
+
+  function parseList(html) {
+    const out = [];
+    const seen = {};
+    const re = /<a[^>]*href="\/(\d+)\/?"[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const id = m[1];
+      if (seen[id]) continue;
+      const tag = m[0];
+      const inner = m[2] || '';
+      let title = '';
+      const tm = /title="([^"]*)"/.exec(tag);
+      if (tm) title = tm[1];
+      if (!title) {
+        const am = /alt="([^"]*)"/.exec(inner);
+        if (am) title = am[1];
+      }
+      if (!title) title = inner.replace(/<[^>]+>/g, '').trim();
+      if (!title || /登录|注册|下载|App|书架/i.test(title)) continue;
+      const im = /<img[^>]*>/i.exec(inner);
+      let cover = '';
+      if (im) {
+        const sm = /data-src="([^"]*)"/i.exec(im[0]) || /src="([^"]*)"/i.exec(im[0]);
+        cover = sm ? sm[1] : '';
+      }
+      if (cover.indexOf('//') === 0) cover = 'https:' + cover;
+      seen[id] = true;
+      out.push({ id: id, title: title.trim(), cover: cover || ('https://image.yqmh.com/mh/' + id + '.jpg'), author: '', description: '', tags: [] });
+    }
+    return out;
+  }
+
+  return {
+    async search(keyword, page) {
+      const p = Number(page) || 1;
+      const url = p <= 1 ? (BASE + '/top/all.html') : (BASE + '/top/all.html?page=' + p);
+      const html = await fetchText(url);
+      const list = parseList(html);
+      const kw = String(keyword || '').trim();
+      if (!kw) return list;
+      return list.filter(function (c) { return String(c.title || '').indexOf(kw) >= 0; });
+    },
+    async hot(page) {
+      const p = Number(page) || 1;
+      const url = p <= 1 ? (BASE + '/top/all.html') : (BASE + '/top/all.html?page=' + p);
+      return parseList(await fetchText(url));
+    },
+    async latest(page) { return this.hot(page); },
+    async categories() { return [{ id: 'all', name: '排行榜' }]; },
+    async category(id, page) { return this.hot(page); },
+    async chapters(mangaId, manga) {
+      const cid = String(mangaId).replace(/\D/g, '');
+      if (!cid) throw new Error('看漫画：缺少漫画编号');
+      const url = BASE + '/api/getchapterlist?comic_id=' + cid;
+      const json = await ctx.getJSON(url, { headers: { Referer: BASE + '/' + cid + '/', Accept: 'application/json,*/*' }, timeout: 12000 });
+      const list = (json && Array.isArray(json.data)) ? json.data.slice() : [];
+      if (!list.length) throw new Error('看漫画：章节列表为空');
+      list.sort(function (a, b) { return (a.order_num || 0) - (b.order_num || 0); });
+      const out = [];
+      const seen = {};
+      list.forEach(function (ch) {
+        const id = String(ch.chapter_newid || ch.chapter_id || '');
+        if (!id || seen[id]) return;
+        seen[id] = true;
+        let name = String(ch.chapter_name || id).trim();
+        if (ch.is_vip || (ch.price && Number(ch.price) > 0)) name = '[VIP] ' + name;
+        out.push({ id: id, title: name, number: out.length + 1, extra: { comicId: cid } });
+      });
+      return out;
+    },
+    async pages(chapterId, chapter) {
+      const cid = chapter && chapter.extra && chapter.extra.comicId;
+      if (!cid) throw new Error('看漫画：缺少漫画编号');
+      const url = BASE + '/api/getchapterinfov2?comic_id=' + encodeURIComponent(cid) + '&chapter_newid=' + encodeURIComponent(String(chapterId));
+      const json = await ctx.getJSON(url, { headers: { Referer: BASE + '/' + cid + '/', Accept: 'application/json,*/*' }, timeout: 12000 });
+      const cur = (json && json.data && json.data.current_chapter) || {};
+      let images = Array.isArray(cur.chapter_img_list) ? cur.chapter_img_list.slice() : [];
+      if (!images.length) throw new Error('看漫画：本章节没有图片（可能是 VIP 章节）');
+      images = images.map(function (u) {
+        let s = String(u || '');
+        if (s.indexOf('//') === 0) s = 'https:' + s;
+        return s;
+      }).filter(function (u) { return /^https?:\/\//i.test(u); });
+      if (!images.length) throw new Error('看漫画：本章节没有可用图片');
+      return images.map(function (u) { return { url: u, headers: { Referer: BASE + '/' } }; });
+    },
+  };
+}
+export const KANMAN_SCRIPT = 'return (' + kanmanSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                   再漫画                                     */
+/* ========================================================================== */
+
+function zaimanhuaSource(ctx) {
+  const BASE = 'https://v4api.zaimanhua.com';
+  const H = { authorization: 'Bearer ', Accept: 'application/json,*/*' };
+  const THEMES = [
+    ['0', '全部'], ['4', '冒险'], ['5', '欢乐向'], ['6', '格斗'], ['7', '科幻'], ['8', '爱情'], ['9', '侦探'],
+    ['10', '竞技'], ['11', '魔法'], ['12', '神鬼'], ['13', '校园'], ['14', '惊悚'], ['16', '其他'], ['17', '四格'],
+    ['3245', '悬疑'], ['3246', '纯爱'], ['3248', '热血'], ['3250', '历史'], ['3251', '战争'], ['3252', '萌系'],
+    ['3253', '宅系'], ['3254', '治愈'], ['3255', '励志'], ['3324', '武侠'], ['3325', '机战'], ['3328', '职场'],
+    ['5806', '魔幻'], ['5848', '奇幻'], ['7568', '搞笑'], ['23388', '仙侠'],
+  ];
+  function mapComic(c) {
+    if (!c) return null;
+    const id = String((c.comic_id && c.comic_id !== '0') ? c.comic_id : (c.id || ''));
+    if (!id || id === '0') return null;
+    return {
+      id: id,
+      title: String(c.title || c.name || ('再漫画 ' + id)),
+      author: String(c.authors || ''),
+      cover: String(c.cover || ''),
+      description: String(c.description || c.last_update_chapter_name || c.last_name || ''),
+      tags: String(c.types || '').split('/').filter(Boolean),
+    };
+  }
+  function toList(data) {
+    const arr = Array.isArray(data) ? data : (data && Array.isArray(data.list) ? data.list : (data && Array.isArray(data.comicList) ? data.comicList : []));
+    return arr.map(mapComic).filter(Boolean);
+  }
+
+  return {
+    async search(keyword, page) {
+      const kw = String(keyword || '').trim();
+      const p = Number(page) || 1;
+      // 官方搜索接口当前返回的多是已下架旧书（详情会报“漫画不存在”），这里改为在更新列表里按标题/作者过滤
+      const url = BASE + '/app/v1/comic/update/list/0/' + p;
+      const json = await ctx.getJSON(url, { headers: H, timeout: 12000 });
+      const list = toList(json && json.data);
+      if (!kw) return list;
+      return list.filter(function (c) {
+        return String(c.title || '').indexOf(kw) >= 0 || String(c.author || '').indexOf(kw) >= 0;
+      });
+    },
+    async hot(page) {
+      const p = Number(page) || 1;
+      const url = BASE + '/app/v1/comic/rank/list?page=' + p + '&rank_type=0&by_time=0';
+      try {
+        const json = await ctx.getJSON(url, { headers: H, timeout: 12000 });
+        return toList(json && json.data);
+      } catch (e) {
+        return this.latest(p);
+      }
+    },
+    async latest(page) {
+      const p = Number(page) || 1;
+      const url = BASE + '/app/v1/comic/update/list/0/' + p;
+      const json = await ctx.getJSON(url, { headers: H, timeout: 12000 });
+      return toList(json && json.data);
+    },
+    async categories() {
+      return THEMES.map(function (t) { return { id: t[0], name: t[1] }; });
+    },
+    async category(id, page) {
+      const p = Number(page) || 1;
+      const url = BASE + '/app/v1/comic/filter/list?status=0&theme=' + encodeURIComponent(String(id || '0')) + '&zone=0&cate=0&sortType=1&page=' + p + '&size=20';
+      const json = await ctx.getJSON(url, { headers: H, timeout: 12000 });
+      return toList(json && json.data);
+    },
+    async chapters(mangaId, manga) {
+      const id = String(mangaId);
+      const url = BASE + '/app/v1/comic/detail/' + encodeURIComponent(id) + '?channel=android';
+      const json = await ctx.getJSON(url, { headers: H, timeout: 12000 });
+      const data = (json && json.data && json.data.data) || {};
+      const groups = Array.isArray(data.chapters) ? data.chapters : [];
+      const out = [];
+      const seen = {};
+      groups.forEach(function (g) {
+        const arr = Array.isArray(g && g.data) ? g.data.slice().reverse() : [];
+        arr.forEach(function (ch) {
+          const cid = String((ch && ch.chapter_id) !== undefined ? ch.chapter_id : '');
+          if (!cid || seen[cid]) return;
+          seen[cid] = true;
+          let title = String((ch && (ch.chapter_title || ch.chapter_name)) || ('第' + (out.length + 1) + '话')).trim();
+          if (g && g.title && groups.length > 1) title = String(g.title) + ' · ' + title;
+          out.push({ id: cid, title: title, number: out.length + 1, extra: { comicId: id } });
+        });
+      });
+      if (!out.length) throw new Error('再漫画：章节列表为空');
+      return out;
+    },
+    async pages(chapterId, chapter) {
+      const cid = chapter && chapter.extra && chapter.extra.comicId;
+      if (!cid) throw new Error('再漫画：缺少漫画编号');
+      const url = BASE + '/app/v1/comic/chapter/' + encodeURIComponent(cid) + '/' + encodeURIComponent(String(chapterId));
+      const json = await ctx.getJSON(url, { headers: H, timeout: 12000 });
+      const data = (json && json.data && json.data.data) || {};
+      let images = Array.isArray(data.page_url_hd) && data.page_url_hd.length ? data.page_url_hd : (Array.isArray(data.page_url) ? data.page_url : []);
+      if (!images.length) throw new Error('再漫画：本章节没有图片');
+      return images.filter(Boolean).map(function (u) { return { url: String(u), headers: { Referer: BASE + '/' } }; });
+    },
+  };
+}
+export const ZAIMANHUA_SCRIPT = 'return (' + zaimanhuaSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                                   动漫屋                                     */
+/* ========================================================================== */
+
+function dm5Source(ctx) {
+  const BASE = 'https://m.dm5.com';
+  const H = { Referer: BASE + '/', Accept: 'text/html,*/*' };
+
+  function parseList(html) {
+    const out = [];
+    const seen = {};
+    const re = /<a[^>]*href="[^"]*?(manhua-[^"\/]+)[^"]*"[^>]*>/g;
+    let m;
+    while ((m = re.exec(html))) {
+      const id = m[1];
+      if (seen[id]) continue;
+      const tag = m[0];
+      const rest = html.slice(m.index, m.index + 600);
+      const imgM = /<img[^>]*>/i.exec(rest);
+      let cover = '';
+      if (imgM) {
+        const sm = /data-src="([^"]*)"/i.exec(imgM[0]) || /src="([^"]*)"/i.exec(imgM[0]);
+        cover = sm ? sm[1] : '';
+      }
+      let title = '';
+      const tm = /title="([^"]*)"/.exec(tag);
+      if (tm) title = tm[1];
+      if (!title && imgM) { const am = /alt="([^"]*)"/i.exec(imgM[0]); if (am) title = am[1]; }
+      if (!title) {
+        const inner = /^<a[^>]*>([\s\S]*?)<\/a>/.exec(rest);
+        if (inner) title = inner[1].replace(/<[^>]+>/g, '').trim();
+      }
+      if (!title) continue;
+      if (cover.indexOf('//') === 0) cover = 'https:' + cover;
+      /* 在 m.dm5.com 链接为相对或绝对；用 title 取标题即可 */
+      seen[id] = true;
+      out.push({ id: id, title: title.trim(), cover: cover, author: '', description: '', tags: [] });
+    }
+    return out;
+  }
+  function unpackImgs(html) {
+    let m = />eval\(([\s\S]*?)\)\s*<\/script>/.exec(html);
+    if (!m) m = /eval\((function\(p,a,c,k,e,d\)\{[\s\S]*?\})\)/.exec(html);
+    if (!m) throw new Error('动漫屋章节数据未找到');
+    const fn = new Function('var newImgs; var jseval = (' + m[1] + '); eval(jseval); return newImgs;');
+    const imgs = fn();
+    if (!Array.isArray(imgs) || !imgs.length) throw new Error('动漫屋章节解析失败');
+    return imgs.filter(function (u) { return typeof u === 'string' && /^https?:/i.test(u); });
+  }
+
+  return {
+    async search(keyword, page) {
+      const p = Number(page) || 1;
+      const url = BASE + '/search?title=' + encodeURIComponent(String(keyword || '')) + '&language=1&page=' + p;
+      return parseList(await ctx.getText(url, { headers: H, timeout: 15000 }));
+    },
+    async hot(page) {
+      const p = Number(page) || 1;
+      const url = p <= 1 ? (BASE + '/') : (BASE + '/update/?page=' + p);
+      return parseList(await ctx.getText(url, { headers: H, timeout: 15000 }));
+    },
+    async latest(page) { return this.hot(page); },
+    async categories() { return [{ id: 'all', name: '动漫屋' }]; },
+    async category(id, page) { return this.hot(page); },
+    async chapters(mangaId, manga) {
+      let id = String(mangaId);
+      if (id.indexOf('manhua-') !== 0) id = 'manhua-' + id;
+      const html = await ctx.getText(BASE + '/' + id + '/', { headers: H, timeout: 15000 });
+      const map = {};
+      const re = /<a[^>]*href="[^"]*\/m(\d+)\/?"[^>]*>/g;
+      let m;
+      while ((m = re.exec(html))) {
+        const ep = m[1];
+        if (map[ep]) continue;
+        const tag = m[0];
+        const rest = html.slice(m.index, m.index + 400);
+        let title = '';
+        const tm = /title="([^"]*)"/.exec(tag);
+        if (tm) title = tm[1];
+        if (!title) {
+          const inner = /^<a[^>]*>([^<]*)</.exec(rest);
+          title = inner ? inner[1].trim() : '';
+        }
+        map[ep] = title || ('第' + ep + '话');
+      }
+      const list = Object.keys(map).sort(function (a, b) { return Number(a) - Number(b); }).map(function (ep, i) {
+        return { id: ep, title: map[ep], number: i + 1 };
+      });
+      if (!list.length) throw new Error('动漫屋：章节列表为空');
+      return list;
+    },
+    async pages(chapterId, chapter) {
+      const url = BASE + '/m' + String(chapterId) + '/';
+      const html = await ctx.getText(url, { headers: H, timeout: 15000 });
+      const imgs = unpackImgs(html);
+      return imgs.map(function (u) { return { url: u, headers: { Referer: BASE + '/' } }; });
+    },
+  };
+}
+export const DM5_SCRIPT = 'return (' + dm5Source.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                             内置目录元数据                                  */
+/* ========================================================================== */
+
+export const EXTRA_BUILTINS = [
+  {
+    id: 'jm',
+    name: '禁漫天堂 (JM)',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置禁漫天堂 App API 源：搜索、最新、分类、章节与图集，多线路自动切换；图片按分片自动还原。接口线路可在 config.apiHost 里改（逗号分隔），图片线路在 config.imgHosts（逗号分隔）。',
+    homepage: 'https://18comic.vip',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: true,
+    tags: ['漫画', '内置', 'JM'],
+    script: JM_SCRIPT,
+    config: {
+      apiHost: 'www.cdnutc.club,www.cdnutc.cc,www.cdngwc.net,www.cdngwc.club,www.cdnutc.me',
+      imgHosts: 'cdn-msp.jmapiproxy1.cc,cdn-msp.jmapiproxy2.cc,cdn-msp.jmapiproxy3.cc,cdn-msp2.jmapiproxy3.cc,cdn-msp.jmdanjonproxy.vip,cdn-msp2.jmdanjonproxy.vip,cdn-msp.jmdanjonproxy.xyz,cdn-msp12.jmdanjonproxy.xyz',
+    },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'manhuagui',
+    name: '漫画柜',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置漫画柜（manhuagui.com）源：搜索、排行榜、最新更新、分类列表、章节与图集。章节数据用 lz-string 解包；图片线路可在 config.imgHosts 里改（逗号分隔）。',
+    homepage: 'https://www.manhuagui.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: MANHUAGUI_SCRIPT,
+    config: { baseUrl: 'https://www.manhuagui.com', imgHosts: 'eu,eu1,eu2,i,us,us1,us2,us3' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'kanman',
+    name: '看漫画',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置看漫画（m.kanman.com）源：排行榜、最新、章节与图集，轻量接口直连。',
+    homepage: 'https://m.kanman.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: KANMAN_SCRIPT,
+    config: { baseUrl: 'https://m.kanman.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'zaimanhua',
+    name: '再漫画',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置再漫画 App 接口源：搜索、最新更新、主题分类、章节与图集，接口直连。',
+    homepage: 'https://www.zaimanhua.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: ZAIMANHUA_SCRIPT,
+    config: { baseUrl: 'https://v4api.zaimanhua.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'dm5',
+    name: '动漫屋',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置动漫屋（m.dm5.com）源：搜索、更新列表、章节与图集，章节数据自动解包。',
+    homepage: 'https://m.dm5.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: DM5_SCRIPT,
+    config: { baseUrl: 'https://m.dm5.com' },
+    builtin: true,
+    enabled: true,
+  },
+];

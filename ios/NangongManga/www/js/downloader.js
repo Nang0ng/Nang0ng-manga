@@ -1,6 +1,7 @@
 // 南宫漫画 / 下载器：抓图、CBZ 打包、并发队列、导出
 import { zipStore, extFromContentType, sanitizeFilename, sleep, toBase64 } from './core.js';
 import { fetchBlob } from './http.js';
+import { decodeJmBlob } from './imgdecode.js';
 
 export async function fetchChapterImages(runtime, chapter, onProgress) {
   const pages = await runtime.pages(chapter.id, chapter);
@@ -12,7 +13,8 @@ export async function fetchChapterImages(runtime, chapter, onProgress) {
     let ok = false;
     for (let attempt = 0; attempt < 3 && !ok; attempt++) {
       try {
-        const blob = await fetchBlob(pages[i].url, { headers: pages[i].headers || {} });
+        let blob = await fetchBlob(pages[i].url, { headers: pages[i].headers || {} });
+        if (pages[i].decode) blob = await decodeJmBlob(blob, pages[i].decode.num || 0);
         const type = blob.type || 'image/jpeg';
         const ext = extFromContentType(type);
         images.push({ name: String(i + 1).padStart(3, '0') + '.' + ext, type, blob });

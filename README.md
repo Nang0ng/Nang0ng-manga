@@ -4,8 +4,9 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.1/Nang0ng-manga-v1.0.1.apk)（约 331 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.1.apk`）
+- 安装包：[Nang0ng-manga-v1.0.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.1/Nang0ng-manga-v1.0.1.apk)（约 371 KB，Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.1.apk`）
 - 更新（v1.0.1）：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行；线路对冲换线（粘性线路 0.8 秒没回就并发其它线路）；请求合并与内存缓存；小说整卷正文缓存；阅读器自动预取下一话/下一章（漫画预取图集并预热前两页）
+- 新增内置源（开箱即用、自动启用，无需逐个添加）：禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋；JM 图片在阅读 / 下载时自动分片还原
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
 - iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.0>）
 - 开源协议：[MIT](LICENSE)
@@ -27,7 +28,7 @@
 | 书架 | 收藏 + 阅读进度，一键继续阅读 |
 | 历史 | 最近 200 条阅读记录（按书去重），可单条删除 / 清空 |
 | 书签 | 阅读时点右上角「书签」标记当前页（小说为当前进度），可在书架页的书签栏跳转 / 删除 |
-| 来源插件 | 内置拷贝漫画、拷贝漫画·小说、离线示例、漫画 / 小说通用模板；支持启停、编辑、分享码 (MH1.)、JSON 文件导入、粘贴 JSON 导入、导出、删除、恢复内置 |
+| 来源插件 | 内置拷贝漫画、拷贝漫画·小说、禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、离线示例、漫画 / 小说通用模板；支持启停、编辑、分享码 (MH1.)、JSON 文件导入、粘贴 JSON 导入、导出、删除、恢复内置 |
 | 源商店 | 内置来源列表一键安装；可在设置填远程清单地址（JSON 数组或 `{ "plugins": [...] }`） |
 | 用户数据迁移 | 书架 / 历史 / 书签 / 设置 / 插件打包为 gzip 压缩的 `.nguser` 文件保存到手机，换机导入即可恢复（本地用户档案，无需联网账号） |
 | 设置 | 成人内容开关、阅读模式、亮度、小说字号 / 底色、并发下载数、远程源清单地址、存储用量与清理已下载章节 |

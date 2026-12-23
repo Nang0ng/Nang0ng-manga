@@ -242,10 +242,21 @@ function placeholderCover(text) {
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
+const SOURCE_REFERER = {
+  copymanga: 'https://www.copy5000.com/',
+  'copymanga.novel': 'https://www.copy5000.com/',
+  jm: 'https://18comic.vip/',
+  manhuagui: 'https://www.manhuagui.com/',
+  kanman: 'https://m.kanman.com/',
+  zaimanhua: 'https://www.zaimanhua.com/',
+  dm5: 'https://m.dm5.com/',
+};
+
 function coverUrl(book) {
   if (!book || !book.cover) return placeholderCover(book && book.title);
   if (/^(data:|blob:)/i.test(book.cover)) return book.cover;
-  return HTTP.proxyUrl(book.cover, { Referer: 'https://www.copy5000.com/' });
+  const referer = SOURCE_REFERER[book.sourceId] || 'https://www.copy5000.com/';
+  return HTTP.proxyUrl(book.cover, { Referer: referer });
 }
 
 /* ------------------------------ 弹层 ------------------------------ */
@@ -512,7 +523,7 @@ async function loadMangaChapter(manga, chapter) {
   }
   const rt = getRuntime(manga.sourceId);
   const pages = await rt.pages(chapter.id, chapter);
-  return { pages: pages.map((p) => ({ src: HTTP.proxyUrl(p.url, p.headers) })), offline: false };
+  return { pages: pages.map((p) => ({ src: HTTP.proxyUrl(p.url, p.headers), decode: p.decode })), offline: false };
 }
 
 async function loadNovelChapter(book, chapter) {
@@ -696,11 +707,15 @@ async function resumeEntry(entry, pageOverride) {
 /*                                 数据加载                                    */
 /* ========================================================================== */
 
+let homeSeq = 0;
+
 async function loadHome(tab, more = false) {
   const h = state.home;
-  if (h.loading) return;
+  if (more && h.loading) return;
   if (tab) h.tab = tab;
   if (more && h.noMore) { toast('没有更多了'); return; }
+  const seq = ++homeSeq;
+  const tabNow = h.tab;
   const page = more ? h.page + 1 : 1;
   if (!more) {
     // 先秒开上次的首页缓存（已有列表就保留旧内容，等刷新完成再替换）
@@ -718,11 +733,12 @@ async function loadHome(tab, more = false) {
   const seen = new Set(more ? h.items.map(bookKeyOf) : []);
   const errs = [];
   let added = 0;
-  // 每个来源一到就渲染，不等最慢的那个
+  // 每个来源一到就渲染，不等最慢的那个；后来的一次刷新会让旧的请求结果作废
   await Promise.all(sources.map(async (p) => {
     try {
       const rt = getRuntime(p.id);
-      const items = h.tab === 'latest' ? await rt.latest(page) : await rt.hot(page);
+      const items = tabNow === 'latest' ? await rt.latest(page) : await rt.hot(page);
+      if (seq !== homeSeq) return;
       const mine = [];
       for (const it of (items || [])) {
         if (it.nsfw) continue; // 成人内容只进 R18 专区
@@ -740,9 +756,11 @@ async function loadHome(tab, more = false) {
         render();
       }
     } catch (e) {
+      if (seq !== homeSeq) return;
       errs.push(p.name + '：' + ((e && e.message) || String(e)));
     }
   }));
+  if (seq !== homeSeq) return;
   if (!more) {
     if (fresh.length) h.items = fresh;
     else if (errs.length && !h.items.length) h.items = [];
@@ -1178,7 +1196,7 @@ function switchTab(tab) {
   state.view = tab;
   state.params = {};
   render();
-  if (tab === 'home' && !state.home.items.length && !state.home.loading) loadHome(state.home.tab);
+  if (tab === 'home' && !state.home.items.length) loadHome(state.home.tab);
   if (tab === 'zones' && !state.zones.inited && !state.zones.loadingCats) loadZoneCats();
   if (tab === 'me') loadStorageInfo();
 }

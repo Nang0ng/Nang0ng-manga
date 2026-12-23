@@ -1,13 +1,15 @@
 // 南宫漫画 / 核心与插件运行时测试（不依赖浏览器）
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import {
   pick, zipStore, decodeAny, encodeShareCode, normalizePlugin, serializePlugin,
   classifyNsfw, isNsfwText, sanitizeFilename, humanSize, crc32, toBase64, fromBase64,
   validatePlugin, NSFW_KEYWORDS,
 } from '../android/assets/www/js/core.js';
 import {
-  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch, STORAGE_KEY,
+  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch, normalizePages, STORAGE_KEY,
 } from '../android/assets/www/js/engine.js';
+import { jmSegments } from '../android/assets/www/js/imgdecode.js';
 
 let passed = 0;
 let failed = 0;
@@ -385,6 +387,84 @@ await testAsync('离线示例源可用', async () => {
   const pages = await rt.pages(chs[0].id, chs[0]);
   assert.equal(pages.length, 4);
   assert.ok(pages[0].url.startsWith('data:image/svg+xml'));
+});
+
+test('新内置源已注册并默认启用', () => {
+  const list = builtinPlugins();
+  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5']) {
+    const p = list.find((x) => x.id === id);
+    assert.ok(p, '缺少内置源 ' + id);
+    assert.equal(p.builtin, true);
+    assert.equal(p.enabled, true);
+  }
+  const jm = list.find((x) => x.id === 'jm');
+  assert.equal(jm.nsfw, true);
+  assert.ok(jm.config.apiHost.includes('cdnutc'));
+});
+
+test('normalizePages 保留 decode 信息', () => {
+  const out = normalizePages([{ url: 'https://img/1.webp', headers: { Referer: 'x' }, decode: { kind: 'jm', num: 6 } }]);
+  assert.equal(out.length, 1);
+  assert.equal(out[0].decode.num, 6);
+  assert.equal(normalizePages(['https://img/2.jpg'])[0].decode, undefined);
+});
+
+test('禁漫分片布局', () => {
+  const segs = jmSegments(1000, 6);
+  assert.equal(segs.length, 6);
+  assert.equal(segs[0].h, 170);
+  assert.equal(segs[0].ySrc, 830);
+  assert.equal(segs[0].yDst, 0);
+  assert.equal(segs[5].h, 166);
+  assert.equal(segs[5].yDst, 834);
+  let cov = 0;
+  for (const s of segs) cov += s.h;
+  assert.equal(cov, 1000);
+});
+
+await testAsync('禁漫源：加密响应解密与图集拼装', async () => {
+  const SECRET = '185Hcomic3PAPP7R';
+  const md5 = (s) => crypto.createHash('md5').update(s).digest('hex');
+  const enc = (body, ts) => {
+    const key = md5(String(ts) + SECRET);
+    const cipher = crypto.createCipheriv('aes-256-ecb', Buffer.from(key, 'utf8'), null);
+    const out = Buffer.concat([cipher.update(JSON.stringify(body), 'utf8'), cipher.final()]);
+    return out.toString('base64');
+  };
+  const ctx = {
+    config: { apiHost: 'mock.jm', imgHosts: 'img.jm' },
+    settings: {},
+    encode: encodeURIComponent,
+    pick,
+    log: () => {},
+    get: async () => '',
+    getJSON: async () => ({}),
+    getText: async (url, opts) => {
+      if (url.includes('/chapter_view_template')) return 'var scramble_id = 220980;';
+      const headers = (opts && opts.headers) || {};
+      const ts = Number(String(headers.tokenparam || '').split(',')[0]) || 0;
+      if (headers.token !== md5(String(ts) + SECRET)) throw new Error('token 不对：' + url);
+      if (url.includes('/search')) return JSON.stringify({ code: 200, data: enc({ search_query: '测', total: 1, content: [{ id: '1500898', name: '测试本', author: 'A', image: '' }] }, ts) });
+      if (url.includes('/album')) return JSON.stringify({ code: 200, data: enc({ id: '1500898', name: '测试本', series: [], series_id: '0', images: [] }, ts) });
+      if (url.includes('/chapter?')) return JSON.stringify({ code: 200, data: enc({ id: 1500898, name: '测试本', images: ['00001.webp'], series_id: '0' }, ts) });
+      if (url.includes('/categories/filter')) return JSON.stringify({ code: 200, data: enc({ content: [{ id: '1500898', name: '热门本' }], total: 1 }, ts) });
+      throw new Error('unexpected ' + url);
+    },
+  };
+  const plugin = builtinPlugins().find((p) => p.id === 'jm');
+  const rt = createRuntime(plugin, ctx);
+  const list = await rt.search('测', 1);
+  assert.equal(list[0].title, '测试本');
+  const hot = await rt.hot(1);
+  assert.equal(hot[0].title, '热门本');
+  const chs = await rt.chapters('1500898', list[0]);
+  assert.equal(chs.length, 1);
+  assert.equal(chs[0].id, '1500898');
+  const pages = await rt.pages('1500898', chs[0]);
+  assert.equal(pages.length, 1);
+  assert.ok(pages[0].url.startsWith('https://img.jm/media/photos/1500898/00001.webp'));
+  assert.equal(pages[0].decode.kind, 'jm');
+  assert.equal(pages[0].decode.num, 6);
 });
 
 console.log('');

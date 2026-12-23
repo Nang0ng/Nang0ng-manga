@@ -1,5 +1,6 @@
 // 南宫漫画 / 阅读器：漫画（滚屏 / 单页横滑）+ 小说（滚动正文）
 import { escapeHtml } from './core.js';
+import { decodeJmBlob } from './imgdecode.js';
 
 /* ========================================================================== */
 /*                               漫画阅读器                                     */
@@ -31,6 +32,8 @@ export class MangaReader {
     this._hudTimer = null;
     this._loadingToken = 0;
     this._scrollTimer = null;
+    this._decodedUrls = new Set();
+    this._decodeIO = null;
   }
 
   get mode() {
@@ -65,6 +68,7 @@ export class MangaReader {
       this.layer.remove();
       this.layer = null;
     }
+    this.revokeDecoded();
     document.documentElement.classList.remove('reader-open');
     if (!silent) this.onClose();
   }
@@ -128,10 +132,7 @@ export class MangaReader {
         this.refreshChrome();
       } else if (act === 'retry') {
         const wrap = btn.closest('.r-page');
-        if (wrap) {
-          const i = Number(wrap.dataset.page);
-          if (this.pages[i]) this.reloadPage(wrap, this.pages[i].src);
-        }
+        if (wrap) this.reloadPage(wrap, Number(wrap.dataset.page));
       }
     });
 
@@ -224,41 +225,99 @@ export class MangaReader {
     }
   }
 
+  revokeDecoded() {
+    if (this._decodeIO) {
+      try { this._decodeIO.disconnect(); } catch (e) { /* ignore */ }
+      this._decodeIO = null;
+    }
+    this._decodedUrls.forEach((u) => { try { URL.revokeObjectURL(u); } catch (e) { /* ignore */ } });
+    this._decodedUrls.clear();
+  }
+
+  markPageError(wrap, i) {
+    wrap.classList.add('errored');
+    wrap.innerHTML = '<div class="r-err">第 ' + (i + 1) + ' 页加载失败<br><button class="r-btn" data-r="retry">重试</button></div>';
+  }
+
+  async fillDecodedPage(wrap, img, page, index, token) {
+    try {
+      const res = await fetch(page.src);
+      if (!res.ok) throw new Error('HTTP ' + res.status);
+      const raw = await res.blob();
+      const out = await decodeJmBlob(raw, page.decode && page.decode.num);
+      if (token !== this._loadingToken) return;
+      const url = URL.createObjectURL(out);
+      this._decodedUrls.add(url);
+      img.src = url;
+    } catch (e) {
+      if (token !== this._loadingToken) return;
+      this.markPageError(wrap, index);
+    }
+  }
+
   renderPages(pages) {
+    this.revokeDecoded();
+    const token = this._loadingToken;
     const frag = document.createDocumentFragment();
+    const lazyWraps = [];
+    const hasIO = typeof IntersectionObserver !== 'undefined';
+    const io = hasIO ? new IntersectionObserver((entries) => {
+      entries.forEach((en) => {
+        if (!en.isIntersecting) return;
+        const el = en.target;
+        io.unobserve(el);
+        const idx = Number(el.dataset.page);
+        const page = this.pages[idx];
+        const img = el.querySelector('img');
+        if (page && img) this.fillDecodedPage(el, img, page, idx, token);
+      });
+    }, { root: this.pagesEl, rootMargin: '400px 0px' }) : null;
+    this._decodeIO = io;
     pages.forEach((p, i) => {
       const wrap = document.createElement('div');
       wrap.className = 'r-page';
       wrap.dataset.page = String(i);
       const img = document.createElement('img');
-      img.src = p.src;
       img.alt = '第 ' + (i + 1) + ' 页';
       img.loading = i < 3 ? 'eager' : 'lazy';
       img.decoding = 'async';
       img.referrerPolicy = 'no-referrer';
       img.draggable = false;
-      img.addEventListener('error', () => {
-        wrap.classList.add('errored');
-        wrap.innerHTML = '<div class="r-err">第 ' + (i + 1) + ' 页加载失败<br><button class="r-btn" data-r="retry">重试</button></div>';
-      });
+      img.addEventListener('error', () => this.markPageError(wrap, i));
       wrap.appendChild(img);
+      if (p.decode) {
+        if (io) lazyWraps.push(wrap);
+        else this.fillDecodedPage(wrap, img, p, i, token);
+      } else {
+        img.src = p.src;
+      }
       frag.appendChild(wrap);
     });
     this.pagesEl.innerHTML = '';
     this.pagesEl.appendChild(frag);
     this.pagesEl.scrollTop = 0;
     this.pagesEl.scrollLeft = 0;
+    if (io) lazyWraps.forEach((el) => io.observe(el));
   }
 
-  reloadPage(wrap, src) {
+  reloadPage(wrap, idx) {
+    const page = this.pages[idx];
+    if (!page) return;
     wrap.classList.remove('errored');
     wrap.innerHTML = '';
     const img = document.createElement('img');
-    const bust = /^https?:/i.test(src);
-    img.src = bust ? src + (src.includes('?') ? '&' : '?') + '_r=' + Date.now() : src;
     img.alt = '';
     img.className = 'r-img';
+    img.referrerPolicy = 'no-referrer';
     wrap.appendChild(img);
+    if (page.decode) {
+      img.addEventListener('error', () => this.markPageError(wrap, idx));
+      this.fillDecodedPage(wrap, img, page, idx, this._loadingToken);
+    } else {
+      const src = page.src;
+      const bust = /^https?:/i.test(src);
+      img.src = bust ? src + (src.includes('?') ? '&' : '?') + '_r=' + Date.now() : src;
+    }
   }
 
   turn(delta) {
