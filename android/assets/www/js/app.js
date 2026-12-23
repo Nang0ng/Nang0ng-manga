@@ -21,7 +21,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.0.8';
+const VERSION = '1.0.9';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -250,6 +250,13 @@ function homeSources(kind) {
   return activeSources().filter((p) => (p.kind || 'manga') === k && !p.nsfw);
 }
 
+/** 搜索来源：all 表示全部已启用来源，否则只取对应类型（漫画 / 动漫 / 小说） */
+function searchSources(kind) {
+  const k = kind || state.search.kind || 'all';
+  if (k === 'all') return activeSources();
+  return activeSources().filter((p) => (p.kind || 'manga') === k);
+}
+
 function readHomeCache(tab) {
   try {
     const all = loadCacheObj(HOME_CACHE_KEY);
@@ -351,7 +358,7 @@ const state = {
   params: {},
   nav: [],
   home: { kind: 'manga', tab: 'hot', sourceId: '', items: [], page: 1, loading: false, error: '', noMore: false },
-  search: { q: '', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
+  search: { q: '', kind: 'all', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
   detail: { book: null, chapters: [], loading: false, error: '', sel: new Set() },
   zones: { tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false, noMore: false, loadSeq: 0, catsSeq: 0 },
   shelfTab: 'shelf',
@@ -882,6 +889,7 @@ async function resumeEntry(entry, pageOverride) {
 /* ========================================================================== */
 
 let homeSeq = 0;
+let searchSeq = 0;
 
 async function loadHome(tab, more = false) {
   const h = state.home;
@@ -957,15 +965,17 @@ async function loadSearch(more = false) {
   const s = state.search;
   const q = String(s.q || '').trim();
   if (!q) { toast('请输入搜索关键词'); return; }
-  if (s.loading) return;
-  const page = more ? s.page + 1 : 1;
-  if (!more) { s.items = []; s.page = 1; s.noMore = false; addSearchHistory(q); }
+  if (more && s.loading) return;
   if (more && s.noMore) { toast('没有更多了'); return; }
+  const kindNow = s.kind || 'all';
+  const page = more ? s.page + 1 : 1;
+  const seq = ++searchSeq;
+  if (!more) { s.items = []; s.page = 1; s.noMore = false; addSearchHistory(q); }
   s.loading = true;
   s.errors = [];
   s.searched = true;
   render();
-  const sources = activeSources();
+  const sources = searchSources(kindNow);
   const seen = new Set(s.items.map(bookKeyOf));
   const errs = [];
   let added = 0;
@@ -973,6 +983,7 @@ async function loadSearch(more = false) {
     try {
       const rt = getRuntime(p.id);
       const items = await rt.search(q, page);
+      if (seq !== searchSeq) return;
       let n = 0;
       for (const it of (items || [])) {
         if (it.nsfw && !settings.showR18) continue;
@@ -985,9 +996,11 @@ async function loadSearch(more = false) {
       }
       if (n > 0) { added += n; render(); }
     } catch (e) {
+      if (seq !== searchSeq) return;
       errs.push(p.name + '：' + ((e && e.message) || String(e)));
     }
   }));
+  if (seq !== searchSeq) return;
   s.errors = errs;
   s.page = page;
   s.loading = false;
@@ -1575,11 +1588,16 @@ function viewHome() {
 
 function viewSearch() {
   const s = state.search;
+  const kind = s.kind || 'all';
+  const kindLabel = kind === 'manga' ? '漫画' : (kind === 'anime' ? '动漫' : (kind === 'novel' ? '小说' : ''));
+  const sources = searchSources(kind);
   const errors = s.errors.length ? '<div class="hint err">' + esc(s.errors.join('；')) + '</div>' : '';
   let body;
-  if (s.loading && !s.items.length) body = skeleton('搜索中…');
-  else if (!s.searched) body = emptyHtml('输入关键词，在所有启用的来源里一起搜。');
-  else if (!s.items.length) body = emptyHtml(errors ? '没有搜到结果。部分来源报错，见上方。' : '没有搜到相关结果。', '');
+  if (!sources.length) {
+    body = emptyHtml('当前没有启用的' + (kindLabel || '') + '来源。', '<button class="btn" data-act="nav" data-view="store">去源商店</button>');
+  } else if (s.loading && !s.items.length) body = skeleton('搜索中…');
+  else if (!s.searched) body = emptyHtml(kind === 'all' ? '输入关键词，在所有启用的来源里一起搜。' : '输入关键词，在启用的' + kindLabel + '来源里搜。');
+  else if (!s.items.length) body = errors + emptyHtml(s.errors.length ? '没有搜到结果。部分来源报错，见上方。' : '没有搜到相关结果。', '');
   else body = errors + gridHtml(s.items) + (s.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="search-more">加载更多</button>');
   const historyHtml = searchHistory.length
     ? '<div class="search-history"><div class="sh-head"><span>搜索历史</span>'
@@ -1589,10 +1607,13 @@ function viewSearch() {
         + '<button class="sh-del" data-act="del-search-history" data-q="' + esc(q) + '" aria-label="删除搜索记录">✕</button></div>').join('')
       + '</div></div>'
     : '';
+  const placeholder = kind === 'all' ? '漫画 / 动漫 / 小说关键词' : kindLabel + '关键词';
+  const scopeHint = '当前启用 ' + sources.length + ' 个' + (kind === 'all' ? '来源，合并搜索。' : kindLabel + '来源，只搜' + kindLabel + '。');
   return '<header class="topbar"><button class="icon-btn" data-act="back">‹</button>'
-    + '<form id="search-form" class="search-form"><input id="search-input" class="search-input" type="search" placeholder="漫画 / 动漫 / 小说关键词" value="' + esc(s.q) + '">'
+    + '<form id="search-form" class="search-form"><input id="search-input" class="search-input" type="search" placeholder="' + esc(placeholder) + '" value="' + esc(s.q) + '">'
     + '<button class="btn primary" type="submit">搜索</button></form></header>'
-    + '<div class="hint">当前启用 ' + activeSources().length + ' 个来源，合并搜索。</div>'
+    + segRow([['all', '全部'], ['manga', '漫画'], ['anime', '动漫'], ['novel', '小说']], kind, 'search-kind')
+    + '<div class="hint">' + esc(scopeHint) + '</div>'
     + historyHtml
     + body;
 }
@@ -2262,6 +2283,22 @@ async function handleAction(act, el) {
     case 'search-more':
       loadSearch(true);
       return;
+    case 'search-kind': {
+      const kind = el.dataset.tab || 'all';
+      if ((state.search.kind || 'all') === kind) return;
+      const hadSearched = state.search.searched;
+      state.search.kind = kind;
+      state.search.items = [];
+      state.search.errors = [];
+      state.search.page = 1;
+      state.search.noMore = false;
+      state.search.searched = false;
+      state.search.loading = false;
+      searchSeq++;
+      if (hadSearched && String(state.search.q || '').trim()) loadSearch(false);
+      else render();
+      return;
+    }
     case 'search-history': {
       const q = el.dataset.q || '';
       if (!q) return;
@@ -2311,6 +2348,9 @@ async function handleAction(act, el) {
       return;
     case 'kw-search':
       state.search.q = el.dataset.kw || '';
+      state.search.kind = 'all';
+      searchSeq++;
+      state.search.loading = false;
       state.search.searched = false;
       go('search');
       loadSearch(false);

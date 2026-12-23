@@ -226,6 +226,29 @@ await check('清空搜索历史', async () => {
   const ui = await ev("document.querySelectorAll('.sh-item').length");
   return Array.isArray(list) && list.length === 0 && ui === 0;
 });
+await check('搜索页提供 全部/漫画/动漫/小说 类型筛选', async () => {
+  const labels = await ev("[].slice.call(document.querySelectorAll('[data-act=\"search-kind\"]')).map(function(b){return b.textContent;}).join(',')");
+  return labels === '全部,漫画,动漫,小说';
+});
+await click('[data-act="search-kind"][data-tab="novel"]');
+await sleep(500);
+await submitSearch('南宫示例');
+await check('小说筛选下只搜小说源（离线示例漫画源不出结果）', async () => {
+  const n = await ev("document.querySelectorAll('.card').length");
+  const on = await ev("(document.querySelector('[data-act=\"search-kind\"].on')||{}).dataset.tab");
+  const ph = await ev("(document.getElementById('search-input')||{}).placeholder||''");
+  return on === 'novel' && n === 0 && ph.indexOf('小说') >= 0;
+});
+await click('[data-act="search-kind"][data-tab="manga"]');
+await sleep(500);
+await submitSearch('南宫示例');
+await check('漫画筛选下只搜漫画源（离线示例命中）', async () => {
+  const ok = await waitFor("document.querySelectorAll('.card').length > 0", 15000);
+  const badges = await ev("[].slice.call(document.querySelectorAll('.card .badge.src')).map(function(b){return b.textContent;})");
+  return ok && badges.length > 0 && badges.every(function(x){ return x === '离线示例'; });
+});
+await click('[data-act="search-kind"][data-tab="all"]');
+await sleep(400);
 await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 await click('[data-act="back"]');
 await sleep(200);

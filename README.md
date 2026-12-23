@@ -4,8 +4,9 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.8.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.8/Nang0ng-manga-v1.0.8.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.8.apk`）
+- 安装包：[Nang0ng-manga-v1.0.9.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.9/Nang0ng-manga-v1.0.9.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.9.apk`）
 - 版本历史：
+  - **v1.0.9**：搜索支持按类型筛选 —— 搜索页新增「全部 / 漫画 / 动漫 / 小说」切换，切到某一类只搜该类型已启用的来源；搜索中切换类型自动用当前关键词重搜（旧请求结果自动作废）；输入框提示与来源数量随类型变化
   - **v1.0.8**：里番动漫源从 2 个增加到 9 个 —— 新增 爱奇艺资源（里番动漫）、玉兔资源（卡通动漫）、星夜资源（动漫激情）、红楼资源（成人动漫）、杏吧资源（成人动漫）、搜AV资源（动漫-里番中字）、嘿嘿资源（成人动漫）七个 R18 动漫专源，均实测可播 m3u8 分片；搜索接口关闭的资源站（如红楼）自动按无结果处理；普通动漫源保持 15 个
   - **v1.0.7**：修复 Android 番剧播放「错误码 4」—— WebView 谎报原生 HLS 支持导致直连上游失败，现强制走 hls.js + 同源流式代理；播放器错误提示细化到错误码含义与 HTTP 状态
   - **v1.0.6**：小说新增 3 个内置源（笔趣阁365 / 笔趣阁52 / 全本小说网）；动漫新增 2 个 R18 里番动漫专源（魔都资源 / iKun资源，只收「里番动漫」分类，分离线可播 m3u8）
@@ -32,7 +33,7 @@
 | 动漫 | 内置 15 个公开 MacCMS V10 番剧采集源（非凡 / 量子 / 无尽 / 暴风 / 极速 / 电影天堂 / 光速 / 樱花 / 红牛 / 闪电 / 豪华 / 索尼 / 百度 / 360 / 魔都），另有 9 个 R18 里番动漫专源（魔都资源 / iKun资源 / 爱奇艺资源 / 玉兔资源 / 星夜资源 / 红楼资源 / 杏吧资源 / 搜AV资源 / 嘿嘿资源，开启成人内容后进入 R18 专区），按站点分类聚合；详情页看剧集，点一集即播（Android 用 hls.js + MSE，iOS 用原生 HLS）；播放器支持选集、换线路、切清晰度、横屏全屏（Android 端锁定横屏并隐藏系统栏）；「动漫源测速」测每个源的接口延迟、首片下载速度（流畅度）与可用性，也支持手动添加采集站 |
 | 外观 | 黑（深色）/ 白（浅色）/ 跟随系统一键切换；主题色可选黑白（单色，默认）、原版、海蓝、森绿、落日，或自定义 `#RRGGBB` |
 | R18 专区 | **默认关闭**，需到「我的 → 设置 → 成人内容 → 显示 R18 专区」打开并确认已满 18 岁；之后专区出现 R18 标签，漫画与小说各自分区、各自分类；R18 内容不会出现在首页与普通分区 |
-| 搜索 | 合并搜索所有已启用来源（漫画 + 小说 + 动漫），未开成人内容时自动过滤成人条目；自动保存搜索历史（最多 20 条，最近优先去重），支持点词重搜、单条删除与一键清空 |
+| 搜索 | 可按「全部 / 漫画 / 动漫 / 小说」筛选搜索范围：全部为合并搜索所有已启用来源，切到某一类只搜该类来源；未开成人内容时自动过滤成人条目；自动保存搜索历史（最多 20 条，最近优先去重），支持点词重搜、单条删除与一键清空 |
 | 目录预览 | 详情页展示封面、作者、来源、标签、简介，目录可滚动，支持多选章节下载 |
 | 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说滚动阅读（字号 / 深色浅色底 / 跟随外观） |
 | 下载 | 队列下载章节（漫画存图片、小说存正文）到 App 内离线库；支持导出 CBZ（漫画）/ TXT（小说）到手机下载目录 |
@@ -87,13 +88,13 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/南宫漫画-v1.0.8.apk
+# 产物：dist/南宫漫画-v1.0.9.apk
 # 共存预览版（不同包名，可与正式版同时安装）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -Variant preview
-# 产物：dist/南宫漫画-v1.0.8-preview.apk
+# 产物：dist/南宫漫画-v1.0.9-preview.apk
 ```
 
-共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.0.8-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
+共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.0.9-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
 
 构建脚本做了什么：
 
