@@ -1,7 +1,14 @@
 # 南宫漫画 / APK 构建脚本（不依赖 Gradle，直接用 Android SDK 命令行工具）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1
+#       powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1 -Variant preview
 # 说明：aapt2 在 Windows 下对含全角括号等非 ASCII 的路径支持不好，
 #       因此先把 android/ 同步到 ASCII 暂存目录（默认 C:\AndroidBuild\ngstage）再构建。
+#       -Variant preview 产出「共存预览版」：独立包名 com.nangong.manga.preview，
+#       与正式版互不覆盖、各自独立存储数据与缓存。
+param(
+    [ValidateSet('release', 'preview')]
+    [string]$Variant = 'release'
+)
 $ErrorActionPreference = 'Stop'
 
 $proj = Split-Path -Parent $PSScriptRoot
@@ -31,13 +38,54 @@ $keystoreDir = Join-Path $proj 'keystore'
 $keystore = Join-Path $keystoreDir 'nangong.keystore'
 $ksPass = 'nangong123'
 $ksAlias = 'nangong'
-$versionName = '1.0.3'
-$versionCode = 5
+$baseVersion = '1.0.8'
+$baseCode = 10
+
+# 用码点拼中文，避免 Windows PowerShell 5.1 按 ANSI 解析无 BOM 脚本时把字面量读乱
+$cnName = -join ([char[]](0x5357, 0x5BAB, 0x6F2B, 0x753B))
+
+$isPreview = ($Variant -eq 'preview')
+if ($isPreview) {
+    # 共存预览版：与正式版同前缀的独立包名，安装时不会替换正式版
+    $appId = 'com.nangong.manga.preview'
+    $versionName = "$baseVersion-preview"
+    $versionCode = $baseCode
+    $appLabel = $cnName + (-join ([char[]](0x00B7, 0x9884, 0x89C8)))
+    $outName = "$cnName-v$baseVersion-preview.apk"
+    $stage = if ($env:NG_STAGE_DIR) { $env:NG_STAGE_DIR } else { 'C:\AndroidBuild\ngstage-preview' }
+} else {
+    $appId = 'com.nangong.manga'
+    $versionName = $baseVersion
+    $versionCode = $baseCode
+    $appLabel = $cnName
+    $outName = "$cnName-v$baseVersion.apk"
+}
 
 Write-Host "=== staging -> $stage ==="
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force -Path $stage | Out-Null
 Copy-Item (Join-Path $androidSrc '*') $stage -Recurse -Force
+
+if ($isPreview) {
+    # 只在暂存副本上打标记，正式版源码保持不变
+    Write-Host "=== preview: patch label/version in staged copy ==="
+    $utf8 = New-Object System.Text.UTF8Encoding($false)
+    $stringsPath = Join-Path $stage 'res\values\strings.xml'
+    $stringsText = [System.IO.File]::ReadAllText($stringsPath, $utf8)
+    $stringsText = $stringsText -replace '<string name="app_name">[^<]*</string>', "<string name=`"app_name`">$appLabel</string>"
+    [System.IO.File]::WriteAllText($stringsPath, $stringsText, $utf8)
+
+    $htmlPath = Join-Path $stage 'assets\www\index.html'
+    $htmlText = [System.IO.File]::ReadAllText($htmlPath, $utf8)
+    $htmlText = $htmlText -replace '<title>[^<]*</title>', "<title>$appLabel</title>"
+    [System.IO.File]::WriteAllText($htmlPath, $htmlText, $utf8)
+
+    $appJsPath = Join-Path $stage 'assets\www\js\app.js'
+    $jsText = [System.IO.File]::ReadAllText($appJsPath, $utf8)
+    $jsText = $jsText -replace "const VERSION = '[^']*';", "const VERSION = '$versionName';"
+    [System.IO.File]::WriteAllText($appJsPath, $jsText, $utf8)
+    Write-Host "  package=$appId label=$appLabel versionName=$versionName"
+}
 
 $build = Join-Path $stage 'build'
 New-Item -ItemType Directory -Force -Path $build, (Join-Path $build 'gen'), (Join-Path $build 'classes'), (Join-Path $build 'dex'), (Join-Path $build 'keystore') | Out-Null
@@ -53,6 +101,8 @@ $manifest = Join-Path $stage 'AndroidManifest.xml'
 $javaSrc = Join-Path $stage 'java'
 $resZip = Join-Path $build 'res.zip'
 $baseApk = Join-Path $build 'base.apk'
+$linkArgs = @()
+if ($isPreview) { $linkArgs = @('--rename-manifest-package', $appId) }
 
 Write-Host '[1/7] aapt2 compile ...'
 & $aapt2 compile --dir $res -o $resZip
@@ -62,7 +112,7 @@ Write-Host '[2/7] aapt2 link ...'
 $genDir = Join-Path $build 'gen'
 # 注意：这里不用 aapt2 的 -A，因为 Windows 版 aapt2 会把资产条目名写成反斜杠(assets\www\...)，WebView 找不到；
 # 资产改由下面的 jar 以正斜杠路径写入 APK。
-& $aapt2 link -o $baseApk -I $aj --manifest $manifest -R $resZip --java $genDir --min-sdk-version 26 --target-sdk-version 34 --version-code $versionCode --version-name $versionName --auto-add-overlay
+& $aapt2 link -o $baseApk -I $aj --manifest $manifest -R $resZip --java $genDir --min-sdk-version 26 --target-sdk-version 34 --version-code $versionCode --version-name $versionName @linkArgs --auto-add-overlay
 if ($LASTEXITCODE -ne 0) { throw 'aapt2 link failed' }
 
 Write-Host '[3/7] javac ...'
@@ -98,7 +148,7 @@ if (-not (Test-Path $stageKs)) {
     if ($LASTEXITCODE -ne 0) { throw 'keytool failed' }
     Copy-Item $stageKs $keystore -Force
 }
-$outApk = Join-Path $dist "Nang0ng-manga-v$versionName.apk"
+$outApk = Join-Path $dist $outName
 & $apksigner sign --ks $stageKs --ks-pass "pass:$ksPass" --key-pass "pass:$ksPass" --ks-key-alias $ksAlias --out $outApk $aligned
 if ($LASTEXITCODE -ne 0) { throw 'apksigner sign failed' }
 

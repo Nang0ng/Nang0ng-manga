@@ -116,7 +116,9 @@ export function classifyNsfw(item) {
 
 function normalizeKind(kind) {
   const k = String(kind || '').toLowerCase();
-  return k === 'novel' || k === 'book' || k === 'text' ? 'novel' : 'manga';
+  if (k === 'novel' || k === 'book' || k === 'text') return 'novel';
+  if (k === 'anime' || k === 'video' || k === 'bangumi') return 'anime';
+  return 'manga';
 }
 
 /** 插件原始数据 → 统一结构 */

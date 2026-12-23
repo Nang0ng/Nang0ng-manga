@@ -148,6 +148,27 @@ console.log('== 无头 Chrome UI 冒烟 ==');
 await check('页面加载并渲染出「南宫漫画」', async () => (await text()).includes('南宫漫画'));
 await check('底部 4 个标签', async () => (await ev("document.querySelectorAll('.tab').length")) === 4);
 
+// 首页三个分区：漫画 / 动漫 / 小说
+await check('首页提供漫画/动漫/小说三个选项', async () => {
+  const labels = await ev("[].slice.call(document.querySelectorAll('[data-act=\"home-kind\"]')).map(function(b){return b.textContent;})");
+  return Array.isArray(labels) && labels.join(',') === '漫画,动漫,小说';
+});
+await click('[data-act="home-kind"][data-tab="anime"]');
+await sleep(250);
+await check('首页切换到动漫分区', async () => (await ev("document.querySelector('[data-act=\"home-kind\"].on').textContent")) === '动漫');
+await click('[data-act="home-kind"][data-tab="novel"]');
+await sleep(250);
+await check('首页切换到小说分区', async () => (await ev("document.querySelector('[data-act=\"home-kind\"].on').textContent")) === '小说');
+await click('[data-act="home-kind"][data-tab="manga"]');
+await sleep(250);
+await check('首页切回漫画分区', async () => (await ev("document.querySelector('[data-act=\"home-kind\"].on').textContent")) === '漫画');
+await check('首页来源条只列非成人来源', async () => {
+  const labels = await ev("[].slice.call(document.querySelectorAll('[data-act=\"home-source\"]')).map(function(b){return b.textContent;})");
+  return labels.length > 1 && labels[0] === '全部来源'
+    && labels.some(function(x){ return x.indexOf('拷贝漫画') >= 0; })
+    && !labels.some(function(x){ return /禁漫|绅士|Nhentai|E-Hentai/.test(x); });
+});
+
 await click('[data-act="tab"][data-tab="me"]');
 await sleep(400);
 await check('我的页显示本地用户档案', async () => (await text()).includes('本地用户档案'));
@@ -163,10 +184,70 @@ await check('安装离线示例后按钮变为已启用', async () => (await ev(
 await click('[data-act="back"]');
 await sleep(200);
 await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+
+// 搜索历史：记录、单选删除、清空（离线模式让各来源请求立即失败，避免等待网络）
+await send('Network.enable');
+await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+await click('[data-act="nav"][data-view="search"]');
+await sleep(300);
+const submitSearch = async (kw) => {
+  await ev(`(function(){var i=document.getElementById('search-input'); i.value=${JSON.stringify(kw)}; var f=document.getElementById('search-form'); f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); return true;})()`);
+  await waitFor("document.body.innerText.includes('没有搜到') || document.querySelectorAll('.card').length > 0", 15000);
+};
+await submitSearch('关键词甲');
+await check('搜索后写入搜索历史', async () => {
+  const list = await ev("JSON.parse(localStorage.getItem('ng.search.history.v1')||'[]')");
+  return Array.isArray(list) && list[0] === '关键词甲';
+});
+await submitSearch('关键词乙');
+await check('搜索历史按最近优先去重排序', async () => {
+  const list = await ev("JSON.parse(localStorage.getItem('ng.search.history.v1')||'[]')");
+  return list.length === 2 && list[0] === '关键词乙' && list[1] === '关键词甲';
+});
+await check('搜索页展示历史记录与删除按钮', async () => {
+  const items = await ev("document.querySelectorAll('.sh-item').length");
+  const del = await ev("!!document.querySelector('[data-act=\"del-search-history\"][data-q=\"关键词甲\"]')");
+  return items === 2 && del;
+});
+await click('[data-act="del-search-history"][data-q="关键词甲"]');
+await sleep(200);
+await check('单选删除一条搜索历史', async () => {
+  const list = await ev("JSON.parse(localStorage.getItem('ng.search.history.v1')||'[]')");
+  const ui = await ev("document.querySelectorAll('.sh-item').length");
+  return list.length === 1 && list[0] === '关键词乙' && ui === 1;
+});
+await click('[data-act="clear-search-history"]');
+await sleep(200);
+await click('[data-sheet-act="1"]');
+await sleep(200);
+await check('清空搜索历史', async () => {
+  const list = await ev("JSON.parse(localStorage.getItem('ng.search.history.v1')||'[]')");
+  const ui = await ev("document.querySelectorAll('.sh-item').length");
+  return Array.isArray(list) && list.length === 0 && ui === 0;
+});
+await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+await click('[data-act="back"]');
+await sleep(200);
+
+await click('[data-act="tab"][data-tab="home"]');
 await sleep(400);
-await check('首页出现卡片（含离线示例）', async () => {
-  const ok = await waitFor("document.querySelectorAll('.card').length > 0 && document.body.innerText.includes('南宫示例')", 40000);
-  return ok;
+// 刚装的离线示例源要重新拉一次首页才会出现
+await ev("(function(){var b=document.querySelector('[data-act=\"home-tab\"][data-tab=\"latest\"]'); if(b) b.click(); return !!b;})()");
+await sleep(400);
+await check('安装后首页来源条出现离线示例', async () => {
+  return await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.offline\"]')");
+});
+await click('[data-act="home-source"][data-source="demo.offline"]');
+await sleep(300);
+await check('首页可单独选择一个来源', async () => {
+  const on = await ev("(document.querySelector('[data-act=\"home-source\"].on')||{}).dataset.source");
+  return on === 'demo.offline';
+});
+await check('首页出现卡片（仅所选来源）', async () => {
+  const ok = await waitFor("document.querySelectorAll('.card').length > 0 && document.body.innerText.includes('南宫示例')", 20000);
+  const badges = await ev("[].slice.call(document.querySelectorAll('.card .badge.src')).map(function(b){return b.textContent;})");
+  return ok && badges.length > 0 && badges.every(function(x){ return x === '离线示例'; });
 });
 
 // 点击带「南宫示例」的卡片进入详情
@@ -210,6 +291,48 @@ await click('[data-act="nav"][data-view="settings"]');
 await sleep(400);
 await check('设置页渲染成人内容开关', async () => (await text()).includes('显示 R18 专区'));
 
+// 外观主题：黑白切换 + 主题色自定义
+await check('设置页渲染外观选项', async () => {
+  const t = await text();
+  return t.includes('黑白切换') && t.includes('主题色') && (await ev("!!document.querySelector('[data-act=\"theme-mode\"][data-mode=\"light\"]')"));
+});
+await click('[data-act="theme-mode"][data-mode="light"]');
+await sleep(250);
+await check('浅色（白）主题生效', async () => {
+  const theme = await ev("document.documentElement.getAttribute('data-theme')");
+  const bg = await ev("getComputedStyle(document.documentElement).getPropertyValue('--bg').trim()");
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').themeMode");
+  return theme === 'light' && bg === '#f5f5f7' && saved === 'light';
+});
+await click('[data-act="theme-accent"][data-accent="violet"]');
+await sleep(250);
+await check('主题色预设（原版炫彩）生效', async () => {
+  const acc = await ev("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').themeAccent");
+  return acc === '#7c5cff' && saved === 'violet';
+});
+await click('[data-act="theme-accent"][data-accent="custom"]');
+await sleep(250);
+await check('自定义主题色显示取色器与十六进制输入', async () => {
+  return (await ev("!!document.querySelector('[data-theme-color]')")) && (await ev("!!document.querySelector('[data-theme-hex]')"));
+});
+await ev("(function(){var el=document.querySelector('[data-theme-color]'); if(!el) return false; el.value='#123456'; el.dispatchEvent(new Event('change',{bubbles:true})); return true;})()");
+await sleep(300);
+await check('自定义主题色生效并写入设置', async () => {
+  const acc = await ev("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').themeCustom");
+  return acc === '#123456' && saved === '#123456';
+});
+await click('[data-act="theme-accent"][data-accent="mono"]');
+await sleep(200);
+await click('[data-act="theme-mode"][data-mode="dark"]');
+await sleep(250);
+await check('切回深色 + 黑白单色', async () => {
+  const theme = await ev("document.documentElement.getAttribute('data-theme')");
+  const acc = await ev("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+  return theme === 'dark' && acc === '#e6e6e6';
+});
+
 await click('[data-act="toggle-r18"]');
 await sleep(300);
 await check('开启成人内容弹出确认', async () => (await text()).includes('已满 18 岁'));
@@ -231,6 +354,76 @@ await check('R18 专区可打开（分类或提示）', async () => {
   const t = await text();
   return t.includes('R18 专区') && (t.includes('常用关键词') || t.includes('专区') || t.includes('分类'));
 });
+
+// 专区返回：分类页 → 专区分类列表（不跳首页）；重进专区不停留在上一个分类
+await click('[data-act="zone-tab"][data-tab="manga"]');
+await sleep(300);
+await check('专区漫画分类出现离线示例分类', async () => {
+  return await waitFor("document.querySelector('[data-act=\"zone-cat\"][data-source=\"demo.offline\"][data-cat=\"demo\"]') !== null", 20000);
+});
+await click('[data-act="zone-cat"][data-source="demo.offline"][data-cat="demo"]');
+await sleep(600);
+await check('分类页左上角是专区返回', async () => {
+  return await ev("!!document.querySelector('[data-act=\"zone-back\"]')");
+});
+await click('[data-act="zone-back"]');
+await sleep(300);
+await check('左上角返回回到专区分类列表，不跳首页', async () => {
+  const t = await text();
+  const stillZones = await ev("!!document.querySelector('[data-act=\"tab\"][data-tab=\"zones\"].on')");
+  const noCat = !(await ev("!!document.querySelector('[data-act=\"zone-back\"]')"));
+  return t.includes('示例分类') && noCat && stillZones;
+});
+await click('[data-act="zone-cat"][data-source="demo.offline"][data-cat="demo"]');
+await sleep(600);
+await click('[data-act="tab"][data-tab="zones"]');
+await sleep(300);
+await check('重新点专区标签回到分类列表（不停留在上一个分类）', async () => {
+  const t = await text();
+  const noCat = !(await ev("!!document.querySelector('[data-act=\"zone-back\"]')"));
+  return t.includes('示例分类') && noCat;
+});
+
+// 首页来源选择可切回「全部来源」
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await click('[data-act="home-source"][data-source=""]');
+await sleep(250);
+await check('首页可切回全部来源', async () => {
+  const on = await ev("(document.querySelector('[data-act=\"home-source\"].on')||{}).dataset.source");
+  return on === '';
+});
+
+// 播放器横屏全屏按钮：CSS 全屏 class + 原生桥调用
+await ev(`(async function(){
+  const mod = await import('/js/anime.js');
+  window.__fsCalls = [];
+  window.Native = Object.assign({}, window.Native || {}, { setFullscreen: function(on){ window.__fsCalls.push(!!on); } });
+  const p = new mod.AnimePlayer({ getRuntime: function(){ return { play: function(){ return new Promise(function(){}); } }; } });
+  p.open({ book: { id: 'fs1', title: '测试番剧', sourceId: 'test', kind: 'anime' }, chapters: [{ id: 'e1', title: '第1集' }], index: 0 });
+  p.root.requestFullscreen = null;
+  window.__testPlayer = p;
+  return !!document.getElementById('anime-player');
+})()`);
+await sleep(300);
+await check('播放器有横屏全屏按钮', async () => (await ev("!!document.getElementById('ap-fs-btn')")) === true);
+await ev("document.getElementById('ap-fs-btn').click()");
+await sleep(300);
+await check('点击全屏后播放器铺满并通知原生横屏', async () => {
+  const cls = await ev("document.getElementById('anime-player').classList.contains('fs')");
+  const label = await ev("document.getElementById('ap-fs-btn').textContent");
+  const calls = await ev("window.__fsCalls.slice()");
+  return cls && label === '退出全屏' && calls[0] === true;
+});
+await ev("document.getElementById('ap-fs-btn').click()");
+await sleep(300);
+await check('退出全屏恢复竖屏布局', async () => {
+  const cls = await ev("document.getElementById('anime-player').classList.contains('fs')");
+  const calls = await ev("window.__fsCalls.slice()");
+  return !cls && calls.includes(false);
+});
+await ev("(function(){ if(window.__testPlayer) window.__testPlayer.close(); delete window.__testPlayer; delete window.Native; return true; })()");
+await sleep(200);
 
 await check('无 JS 运行时异常', async () => errors.filter((e) => e.startsWith('EXC')).length === 0);
 

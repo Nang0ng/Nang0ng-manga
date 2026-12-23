@@ -4,17 +4,22 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.3.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.3/Nang0ng-manga-v1.0.3.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.3.apk`）
+- 安装包：[Nang0ng-manga-v1.0.8.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.8/Nang0ng-manga-v1.0.8.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.8.apk`）
 - 版本历史：
+  - **v1.0.8**：里番动漫源从 2 个增加到 9 个 —— 新增 爱奇艺资源（里番动漫）、玉兔资源（卡通动漫）、星夜资源（动漫激情）、红楼资源（成人动漫）、杏吧资源（成人动漫）、搜AV资源（动漫-里番中字）、嘿嘿资源（成人动漫）七个 R18 动漫专源，均实测可播 m3u8 分片；搜索接口关闭的资源站（如红楼）自动按无结果处理；普通动漫源保持 15 个
+  - **v1.0.7**：修复 Android 番剧播放「错误码 4」—— WebView 谎报原生 HLS 支持导致直连上游失败，现强制走 hls.js + 同源流式代理；播放器错误提示细化到错误码含义与 HTTP 状态
+  - **v1.0.6**：小说新增 3 个内置源（笔趣阁365 / 笔趣阁52 / 全本小说网）；动漫新增 2 个 R18 里番动漫专源（魔都资源 / iKun资源，只收「里番动漫」分类，分离线可播 m3u8）
+  - **v1.0.5**：桌面名称改为中文「南宫漫画」；首页新增来源选择条（全部来源 / 单个来源）；修复未开启成人内容时普通分区仍出现成人分类、旧缓存条目漏出成人内容的问题
+  - **v1.0.4**：新增外观主题 —— 黑（深色）/ 白（浅色）/ 跟随系统一键切换，主题色默认黑白单色、支持预设与自定义颜色；小说底色可跟随外观；修复专区返回：分类页左上角返回改为回专区分类列表（不再跳首页），重新进入专区不停留在上一次打开的分类
   - **v1.0.3**：新增内置源 Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；所有封面左下角标注来源名
   - **v1.0.2**：新增内置源 禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋；JM 图片阅读/下载自动分片还原
   - **v1.0.1**：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行；线路对冲换线（粘性线路 0.8 秒没回就并发其它线路）；请求合并与内存缓存；小说整卷正文缓存；阅读器自动预取下一话/下一章（漫画预取图集并预热前两页）
   - **v1.0.0**：初始版本
 - 新增内置源（开箱即用、自动启用，无需逐个添加）：禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；JM 图片在阅读 / 下载时自动分片还原；所有漫画封面左下角都会标注来源名
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
-- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.3-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.3-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.3>）
+- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.4-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.4-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.4>）
 - 开源协议：[MIT](LICENSE)
-- 桌面名称 / 图标：`Nang0ng-manga-v1.0.3`，头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
+- 桌面名称 / 图标：`南宫漫画`（预览版显示「南宫漫画·预览」），头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
 - iOS：最低 iOS 16.4，iPhone 竖屏；与 Android 共用 `android/assets/www` 前端，见 [ios/README.md](ios/README.md)
 
@@ -22,20 +27,22 @@
 
 | 模块 | 说明 |
 |---|---|
-| 首页 | 热门 / 最新更新（在线聚合所有已启用来源），封面左下角标注来源名，点封面进详情 |
-| 专区 | 漫画 / 小说分区，各大类下按题材分类（分类来自来源插件） |
+| 首页 | 漫画 / 动漫 / 小说 三个分区，各分区可在「全部来源 / 单个来源」间切换，并可切换热门 / 最新更新；封面左下角标注来源名，点封面进详情；成人源与成人条目不会进入首页 |
+| 专区 | 漫画 / 小说 / 动漫分区，各大类下按题材分类（分类来自来源插件）；分类页返回回到专区分类列表 |
+| 动漫 | 内置 15 个公开 MacCMS V10 番剧采集源（非凡 / 量子 / 无尽 / 暴风 / 极速 / 电影天堂 / 光速 / 樱花 / 红牛 / 闪电 / 豪华 / 索尼 / 百度 / 360 / 魔都），另有 9 个 R18 里番动漫专源（魔都资源 / iKun资源 / 爱奇艺资源 / 玉兔资源 / 星夜资源 / 红楼资源 / 杏吧资源 / 搜AV资源 / 嘿嘿资源，开启成人内容后进入 R18 专区），按站点分类聚合；详情页看剧集，点一集即播（Android 用 hls.js + MSE，iOS 用原生 HLS）；播放器支持选集、换线路、切清晰度、横屏全屏（Android 端锁定横屏并隐藏系统栏）；「动漫源测速」测每个源的接口延迟、首片下载速度（流畅度）与可用性，也支持手动添加采集站 |
+| 外观 | 黑（深色）/ 白（浅色）/ 跟随系统一键切换；主题色可选黑白（单色，默认）、原版、海蓝、森绿、落日，或自定义 `#RRGGBB` |
 | R18 专区 | **默认关闭**，需到「我的 → 设置 → 成人内容 → 显示 R18 专区」打开并确认已满 18 岁；之后专区出现 R18 标签，漫画与小说各自分区、各自分类；R18 内容不会出现在首页与普通分区 |
-| 搜索 | 合并搜索所有已启用来源（漫画 + 小说），未开成人内容时自动过滤成人条目 |
+| 搜索 | 合并搜索所有已启用来源（漫画 + 小说 + 动漫），未开成人内容时自动过滤成人条目；自动保存搜索历史（最多 20 条，最近优先去重），支持点词重搜、单条删除与一键清空 |
 | 目录预览 | 详情页展示封面、作者、来源、标签、简介，目录可滚动，支持多选章节下载 |
-| 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说滚动阅读（字号 / 深色浅色底） |
+| 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说滚动阅读（字号 / 深色浅色底 / 跟随外观） |
 | 下载 | 队列下载章节（漫画存图片、小说存正文）到 App 内离线库；支持导出 CBZ（漫画）/ TXT（小说）到手机下载目录 |
 | 书架 | 收藏 + 阅读进度，一键继续阅读 |
 | 历史 | 最近 200 条阅读记录（按书去重），可单条删除 / 清空 |
 | 书签 | 阅读时点右上角「书签」标记当前页（小说为当前进度），可在书架页的书签栏跳转 / 删除 |
-| 来源插件 | 内置拷贝漫画、拷贝漫画·小说、禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai、离线示例、漫画 / 小说通用模板；支持启停、编辑、分享码 (MH1.)、JSON 文件导入、粘贴 JSON 导入、导出、删除、恢复内置 |
+| 来源插件 | 内置拷贝漫画、拷贝漫画·小说、笔趣阁365 / 笔趣阁52 / 全本小说网（小说）、禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai、离线示例、漫画 / 小说通用模板；支持启停、编辑、分享码 (MH1.)、JSON 文件导入、粘贴 JSON 导入、导出、删除、恢复内置 |
 | 源商店 | 内置来源列表一键安装；可在设置填远程清单地址（JSON 数组或 `{ "plugins": [...] }`） |
 | 用户数据迁移 | 书架 / 历史 / 书签 / 设置 / 插件打包为 gzip 压缩的 `.nguser` 文件保存到手机，换机导入即可恢复（本地用户档案，无需联网账号） |
-| 设置 | 成人内容开关、阅读模式、亮度、小说字号 / 底色、并发下载数、远程源清单地址、存储用量与清理已下载章节 |
+| 设置 | 外观（黑 / 白 / 跟随系统、主题色与自定义）、成人内容开关、阅读模式、亮度、小说字号 / 底色、并发下载数、远程源清单地址、存储用量与清理已下载章节 |
 
 ## 目录结构
 
@@ -80,8 +87,13 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/Nang0ng-manga-v1.0.3.apk
+# 产物：dist/南宫漫画-v1.0.8.apk
+# 共存预览版（不同包名，可与正式版同时安装）
+powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -Variant preview
+# 产物：dist/南宫漫画-v1.0.8-preview.apk
 ```
+
+共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.0.8-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
 
 构建脚本做了什么：
 
@@ -107,8 +119,9 @@ Windows 上可用 Sideloadly（Apple ID 签名）或 `ios/scripts/resign-ipa.ps1
 ## 测试
 
 ```powershell
-node tests/run.mjs       # 19 项单元测试（纯函数、插件运行时、mock 接口、缓存/去重/对冲/正文缓存）
+node tests/run.mjs       # 单元测试（纯函数、插件运行时、mock 接口、缓存/去重/对冲/正文缓存）
 node tests/live.mjs      # 联网冒烟：拷贝漫画 搜索→热门→分类→章节→图集→图片下载；拷贝小说 搜索→热门→分类→卷章→正文
+node tests/live-novel.mjs # 联网冒烟：新增小说源（笔趣阁365 / 笔趣阁52 / 全本）与里番动漫专源 搜索→目录→正文 / 播放地址
 node tests/ui-smoke.mjs  # 无头 Chrome 驱动真实页面：装源、首页、详情、书架、阅读、历史、设置、R18 专区
 ```
 
@@ -246,6 +259,9 @@ gzip 压缩的 JSON（若浏览器不支持 `CompressionStream` 则为纯 JSON�
 - 源商店的远程清单需要你自己提供可访问的 JSON（默认只显示内置来源）。
 - 签名用的是公开测试密钥；正式分发请换密钥并重新签名。
 - 首次从设备本地导入插件选择文件时由系统文件选择器接管（`WebChromeClient.onShowFileChooser`）。
+- 动漫 / 剧集目前只有在线播放，未做离线下载；可切换的清晰度取决于该采集站主播放列表给出的变体（手动选）；只认 m3u8 / mp4 直链线路，需要网页解析的分享页线路会被跳过。
+- 「动漫源测速」是对每个源的一次抽样（接口延迟 + 首片下载速度），不代表每部剧集、每条线路都稳定；采集站域名常换，失效时在源编辑里改 `config.baseUrl` 或在「动漫源测速 → 添加采集站」里换一个域名。
+- Android 端 HLS 走 WebView 的 MSE + hls.js，视频流通过 `ngapp.local/__stream` 流式转发（透传 Range）；旧版系统 WebView 若 Mse 不可用会回退直连。
 
 ## 开源协议
 

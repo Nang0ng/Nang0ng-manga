@@ -453,7 +453,18 @@ export class NovelReader {
   }
 
   get theme() {
-    return this.getSettings().novelTheme === 'light' ? 'light' : 'dark';
+    const s = this.getSettings() || {};
+    const t = s.novelTheme;
+    if (t === 'light') return 'light';
+    if (t === 'dark') return 'dark';
+    // auto：跟随应用外观
+    if (s.themeMode === 'light') return 'light';
+    if (s.themeMode === 'dark') return 'dark';
+    try {
+      return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+    } catch (e) {
+      return 'dark';
+    }
   }
 
   open({ book, chapters, startIndex = 0 }) {

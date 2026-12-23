@@ -7,7 +7,7 @@ import {
   validatePlugin, NSFW_KEYWORDS,
 } from '../android/assets/www/js/core.js';
 import {
-  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch, normalizePages, STORAGE_KEY,
+  builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch, normalizePages, normalizePlay, STORAGE_KEY,
 } from '../android/assets/www/js/engine.js';
 import { jmSegments } from '../android/assets/www/js/imgdecode.js';
 
@@ -108,7 +108,7 @@ test('内置插件全部通过校验', () => {
   assert.ok(list.length >= 5);
   for (const p of list) {
     assert.ok(p.id && p.name && p.script.length > 10);
-    assert.ok(p.kind === 'manga' || p.kind === 'novel');
+    assert.ok(p.kind === 'manga' || p.kind === 'novel' || p.kind === 'anime');
   }
   const cat = builtinCatalog();
   assert.ok(cat.find((x) => x.id === 'copymanga'));
@@ -321,6 +321,22 @@ test('内置源升级：旧默认线路替换，启用状态保留', () => {
   assert.ok(p.script.includes('2024manga.com'));
 });
 
+test('内置源旧记录缺成人标记时自动纠正', () => {
+  const mem = {};
+  const storage = { get: (k) => mem[k], set: (k, v) => { mem[k] = v; } };
+  // 模拟旧版本保存的内置源记录：没有 nsfw 字段、脚本也没变，不会走版本升级分支
+  const oldPlugin = {
+    id: 'jm', name: '禁漫天堂 (JM)', version: '1.0.0',
+    script: 'return { async chapters(){ return []; } };',
+    config: { apiHost: 'x' },
+  };
+  storage.set(STORAGE_KEY, JSON.stringify({ jm: { plugin: oldPlugin, enabled: true, builtin: true } }));
+  const pm = new PluginManager({ storage });
+  const p = pm.get('jm');
+  assert.equal(p.nsfw, true, '旧的禁漫内置记录应被重新标记为成人源');
+  assert.equal(p.enabled, true, '启用状态不应被改动');
+});
+
 await testAsync('拷贝小说源：搜索 → 卷章 → 正文切片', async () => {
   const txt = ['第一卷 开始', '第一章 序', '内容一', '第二章 续', '内容二', '内容三'].join('\n');
   const { ctx } = ctxFactory({
@@ -471,6 +487,139 @@ await testAsync('禁漫源：加密响应解密与图集拼装', async () => {
   assert.ok(pages[0].url.startsWith('https://img.jm/media/photos/1500898/00001.webp'));
   assert.equal(pages[0].decode.kind, 'jm');
   assert.equal(pages[0].decode.num, 6);
+});
+
+/* ------------------------------ 番剧（动漫） ------------------------------ */
+
+test('anime 类型插件可规范化', () => {
+  const r = normalizePlugin({ id: 'anime.demo', name: '测试番剧', kind: 'anime', script: 'return {};' });
+  assert.equal(r.ok, true);
+  assert.equal(r.plugin.kind, 'anime');
+});
+
+test('动漫内置源已注册并默认启用', () => {
+  const list = builtinPlugins().filter((p) => p.kind === 'anime');
+  assert.ok(list.length >= 10, '内置动漫源数量不足：' + list.length);
+  for (const p of list) {
+    assert.equal(p.builtin, true, p.id);
+    assert.equal(p.enabled, true, p.id);
+    assert.ok(p.config && p.config.baseUrl, p.id + ' 缺少 baseUrl');
+  }
+  assert.ok(builtinCatalog().find((x) => x.id === 'anime.ffzy'));
+});
+
+test('normalizePlay 规范化播放信息', () => {
+  const hls = normalizePlay({ url: 'https://x/a/index.m3u8', headers: { Referer: 'https://x/' } });
+  assert.equal(hls.type, 'hls');
+  assert.equal(hls.lines.length, 1);
+  const mp4 = normalizePlay({ url: 'https://x/v.mp4', lines: [{ name: '线路1', url: 'https://x/v.mp4' }, { name: '坏', url: '' }] });
+  assert.equal(mp4.type, 'mp4');
+  assert.equal(mp4.lines.length, 1);
+  assert.equal(normalizePlay({ url: 'https://x/b.m3u8', url2: '' }, { name: 'P' }).type, 'hls');
+  assert.throws(() => normalizePlay({ url: 'ftp://x' }), /播放地址无效/);
+});
+
+await testAsync('MacCMS 动漫源：分类 → 搜索 → 剧集 → 播放', async () => {
+  const plugin = builtinPlugins().find((p) => p.id === 'anime.ffzy');
+  const detail = {
+    vod_id: 49329, vod_name: '新宝可梦', type_name: '日韩动漫',
+    vod_play_from: 'feifan$$$ffm3u8',
+    vod_play_url: '第01集$https://share/x$$$第01集$https://cdn/1/index.m3u8#第02集$https://cdn/1/index2.m3u8',
+  };
+  const ctx = {
+    config: { baseUrl: plugin.config.baseUrl },
+    settings: {}, encode: encodeURIComponent, pick,
+    getJSON: async (url) => {
+      if (url.includes('ac=list')) {
+        return {
+          code: 1, list: [],
+          class: [
+            { type_id: 30, type_name: '日韩动漫' },
+            { type_id: 29, type_name: '国产动漫' },
+            { type_id: 1, type_name: '电影片' },
+            { type_id: 34, type_name: '伦理片' },
+          ],
+        };
+      }
+      return { code: 1, list: [detail] };
+    },
+  };
+  const rt = createRuntime(plugin, ctx);
+  const cats = await rt.categories();
+  assert.equal(cats.length, 2);
+  assert.ok(cats.every((c) => /动漫/.test(c.name)));
+  const items = await rt.category('30', 1);
+  assert.equal(items[0].kind, 'anime');
+  assert.equal(items[0].sourceId, plugin.id);
+  const chs = await rt.chapters('49329', items[0]);
+  assert.equal(chs.length, 2);
+  assert.equal(chs[0].title, '第01集');
+  assert.equal(chs[0].extra.lines.length, 1, '分享页线路应被过滤掉');
+  const play = await rt.play(chs[0].id, chs[0]);
+  assert.equal(play.type, 'hls');
+  assert.ok(play.url.endsWith('index.m3u8'));
+  assert.equal(play.lines.length, 1);
+  const play2 = await rt.play(chs[1].id);
+  assert.ok(play2.url.endsWith('index2.m3u8'));
+});
+
+/* ------------------------------ 新增小说源 / 成人动漫源 ------------------------------ */
+
+test('小说内置源已注册并默认启用', () => {
+  const list = builtinPlugins();
+  for (const id of ['novel.biquge365', 'novel.bqg52', 'novel.quanben']) {
+    const p = list.find((x) => x.id === id);
+    assert.ok(p, '缺少内置小说源 ' + id);
+    assert.equal(p.kind, 'novel', id);
+    assert.equal(p.builtin, true, id);
+    assert.equal(p.enabled, true, id);
+    assert.ok(p.config && p.config.site && p.config.baseUrl, id + ' 缺少 site/baseUrl');
+  }
+});
+
+test('成人动漫专源已注册（nsfw）', () => {
+  const list = builtinPlugins();
+  for (const id of ['anime.modu.lifan', 'anime.ikun.lifan', 'anime.iqiyi.lifan', 'anime.yutu.lifan', 'anime.xingye.lifan',
+    'anime.honglou.lifan', 'anime.xingba.lifan', 'anime.souav.lifan', 'anime.hei.lifan']) {
+    const p = list.find((x) => x.id === id);
+    assert.ok(p, '缺少里番动漫源 ' + id);
+    assert.equal(p.kind, 'anime', id);
+    assert.equal(p.nsfw, true, id + ' 应标记 nsfw');
+    assert.equal(p.enabled, true, id);
+    assert.ok(p.config.typeRegex, id + ' 缺少 typeRegex');
+  }
+});
+
+await testAsync('成人动漫源只收里番分类（排除伦理/普通动漫）', async () => {
+  const plugin = builtinPlugins().find((p) => p.id === 'anime.modu.lifan');
+  const ctx = {
+    config: { baseUrl: plugin.config.baseUrl, typeRegex: plugin.config.typeRegex },
+    settings: {}, encode: encodeURIComponent, pick,
+    getJSON: async (url) => {
+      if (url.includes('ac=list')) {
+        return {
+          code: 1, list: [],
+          class: [
+            { type_id: 6, type_name: '里番动漫' },
+            { type_id: 39, type_name: '伦理片' },
+            { type_id: 2, type_name: '日韩动漫' },
+          ],
+        };
+      }
+      return {
+        code: 1,
+        list: [{ vod_id: 1, vod_name: '里番一', type_name: '里番动漫', vod_play_from: 'modum3u8', vod_play_url: '第01集$https://x/a.m3u8' }],
+      };
+    },
+  };
+  const rt = createRuntime(plugin, ctx);
+  const cats = await rt.categories();
+  assert.equal(cats.length, 1);
+  assert.equal(cats[0].name, '里番动漫');
+  const items = await rt.category('6', 1);
+  assert.equal(items.length, 1);
+  assert.equal(items[0].nsfw, true);
+  assert.equal(items[0].kind, 'anime');
 });
 
 console.log('');

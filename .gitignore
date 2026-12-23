@@ -2,6 +2,10 @@
 build/
 *.idsig
 
+# 本地构建产物：只保留发布命名 Nang0ng-manga-*.apk 入库
+dist/*preview*.apk
+dist/南宫漫画-*.apk
+
 # iOS 签名材料（不要入库）
 signing/
 *.p12

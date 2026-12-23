@@ -6,6 +6,7 @@ import android.app.Activity;
 import android.content.ClipData;
 import android.content.ContentValues;
 import android.content.Intent;
+import android.content.pm.ActivityInfo;
 import android.content.pm.PackageManager;
 import android.net.Uri;
 import android.os.Build;
@@ -13,6 +14,9 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.View;
+import android.view.ViewGroup;
+import android.view.Window;
 import android.webkit.JavascriptInterface;
 import android.webkit.ValueCallback;
 import android.webkit.WebChromeClient;
@@ -21,12 +25,14 @@ import android.webkit.WebResourceResponse;
 import android.webkit.WebSettings;
 import android.webkit.WebView;
 import android.webkit.WebViewClient;
+import android.widget.FrameLayout;
 import android.widget.Toast;
 
 import org.json.JSONObject;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
+import java.io.FilterInputStream;
 import java.io.File;
 import java.io.FileInputStream;
 import java.io.FileOutputStream;
@@ -56,6 +62,10 @@ public class MainActivity extends Activity {
 
     private WebView webView;
     private ValueCallback<Uri[]> fileCallback;
+    private View customView;
+    private WebChromeClient.CustomViewCallback customViewCallback;
+    private boolean lightTheme = false;
+    private boolean nativeFullscreen = false;
 
     /* ------------------------- 代理缓存（磁盘 LRU + 内存 LRU） ------------------------- */
     private static final long CACHE_TTL_IMAGE = 7L * 24 * 3600 * 1000; // 图片 7 天
@@ -117,7 +127,7 @@ public class MainActivity extends Activity {
         webView.setWebViewClient(new WebViewClient() {
             @Override
             public WebResourceResponse shouldInterceptRequest(WebView view, WebResourceRequest req) {
-                return intercept(req.getUrl());
+                return intercept(req.getUrl(), req.getRequestHeaders());
             }
 
             @Override
@@ -152,6 +162,28 @@ public class MainActivity extends Activity {
                     return false;
                 }
                 return true;
+            }
+
+            @Override
+            public void onShowCustomView(View view, CustomViewCallback callback) {
+                if (customView != null) {
+                    callback.onCustomViewHidden();
+                    return;
+                }
+                customView = view;
+                customViewCallback = callback;
+                FrameLayout container = new FrameLayout(MainActivity.this);
+                container.setBackgroundColor(0xFF000000);
+                container.addView(view, new FrameLayout.LayoutParams(
+                        ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT));
+                setContentView(container);
+                setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                applySystemUi(true);
+            }
+
+            @Override
+            public void onHideCustomView() {
+                exitCustomView(false);
             }
         });
 
@@ -199,6 +231,10 @@ public class MainActivity extends Activity {
 
     @Override
     public void onBackPressed() {
+        if (customView != null) {
+            exitCustomView(true);
+            return;
+        }
         webView.evaluateJavascript(
                 "(function(){try{return (window.__onBack && window.__onBack())?'1':'0';}catch(e){return '0';}})()",
                 new ValueCallback<String>() {
@@ -223,12 +259,13 @@ public class MainActivity extends Activity {
 
     /* ------------------------- 请求拦截：资产 + 代理 ------------------------- */
 
-    private WebResourceResponse intercept(Uri uri) {
+    private WebResourceResponse intercept(Uri uri, Map<String, String> reqHeaders) {
         if (!HOST.equals(uri.getHost())) return null;
         String path = uri.getPath();
         if (path == null || path.isEmpty()) path = "/";
 
         if (path.equals("/__proxy")) return proxy(uri);
+        if (path.equals("/__stream")) return stream(uri, reqHeaders);
         if (path.equals("/__ping")) {
             return textResp(200, "application/json", "{\"native\":true}");
         }
@@ -273,11 +310,125 @@ public class MainActivity extends Activity {
     private static String reasonOf(int status) {
         switch (status) {
             case 200: return "OK";
+            case 206: return "Partial Content";
+            case 301: return "Moved Permanently";
+            case 302: return "Found";
+            case 304: return "Not Modified";
             case 400: return "Bad Request";
+            case 401: return "Unauthorized";
+            case 403: return "Forbidden";
             case 404: return "Not Found";
+            case 416: return "Range Not Satisfiable";
+            case 429: return "Too Many Requests";
             case 500: return "Internal Server Error";
             case 502: return "Bad Gateway";
+            case 503: return "Service Unavailable";
+            case 504: return "Gateway Timeout";
             default: return "Status";
+        }
+    }
+
+    /** 流式转发上游连接：关闭输入流时同时断开连接 */
+    private static class ClosingInputStream extends FilterInputStream {
+        private final HttpURLConnection conn;
+
+        ClosingInputStream(InputStream in, HttpURLConnection conn) {
+            super(in);
+            this.conn = conn;
+        }
+
+        @Override
+        public void close() throws java.io.IOException {
+            try {
+                super.close();
+            } finally {
+                try {
+                    conn.disconnect();
+                } catch (Exception ignored) {
+                }
+            }
+        }
+    }
+
+    /**
+     * 流式代理（视频 / HLS 分片 / MP4）：
+     * https://ngapp.local/__stream?u=<urlencoded target>&h=<urlencoded json headers>
+     * 直接透传上游字节流，不整段缓冲、不落盘缓存；透传 Range，便于拖动进度。
+     */
+    private WebResourceResponse stream(Uri uri, Map<String, String> reqHeaders) {
+        String target = uri.getQueryParameter("u");
+        if (target == null || target.isEmpty()) return textResp(400, "text/plain", "missing u");
+        if (!target.startsWith("http://") && !target.startsWith("https://")) {
+            return textResp(400, "text/plain", "bad url");
+        }
+        String hjson = uri.getQueryParameter("h");
+        HttpURLConnection conn = null;
+        try {
+            conn = (HttpURLConnection) new URL(target).openConnection();
+            conn.setInstanceFollowRedirects(true);
+            conn.setConnectTimeout(15000);
+            conn.setReadTimeout(30000);
+            conn.setRequestProperty("User-Agent", UA);
+            conn.setRequestProperty("Accept", "*/*");
+            conn.setRequestProperty("Accept-Language", "zh-CN,zh;q=0.9");
+            if (hjson != null && !hjson.isEmpty()) {
+                JSONObject jh = new JSONObject(hjson);
+                Iterator<String> it = jh.keys();
+                while (it.hasNext()) {
+                    String k = it.next();
+                    if ("user-agent".equalsIgnoreCase(k) || "accept-encoding".equalsIgnoreCase(k)
+                            || "range".equalsIgnoreCase(k)) continue;
+                    String v = jh.optString(k, null);
+                    if (v != null) conn.setRequestProperty(k, v);
+                }
+            }
+            String range = null;
+            if (reqHeaders != null) {
+                for (Map.Entry<String, String> e : reqHeaders.entrySet()) {
+                    if ("range".equalsIgnoreCase(e.getKey())) { range = e.getValue(); break; }
+                }
+            }
+            if (range != null && !range.isEmpty()) conn.setRequestProperty("Range", range);
+
+            int status = conn.getResponseCode();
+            InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
+            if (is == null) is = new ByteArrayInputStream(new byte[0]);
+
+            String ct = conn.getContentType();
+            String mime = "application/octet-stream";
+            String charset = "UTF-8";
+            if (ct != null) {
+                String[] parts = ct.split(";");
+                mime = parts[0].trim();
+                if (mime.isEmpty()) mime = "application/octet-stream";
+                for (String p : parts) {
+                    String t = p.trim();
+                    if (t.toLowerCase().startsWith("charset=")) charset = t.substring(8).trim().replace("\"", "");
+                }
+            }
+
+            Map<String, String> rh = new HashMap<>();
+            rh.put("Access-Control-Allow-Origin", "*");
+            rh.put("Accept-Ranges", "bytes");
+            String cl = conn.getHeaderField("Content-Length");
+            if (cl != null) rh.put("Content-Length", cl);
+            String cr = conn.getHeaderField("Content-Range");
+            if (cr != null) rh.put("Content-Range", cr);
+            String cc = conn.getHeaderField("Cache-Control");
+            if (cc != null) rh.put("Cache-Control", cc);
+
+            String reason = conn.getResponseMessage();
+            if (reason == null || reason.isEmpty()) reason = reasonOf(status);
+
+            InputStream wrapped = new ClosingInputStream(is, conn);
+            conn = null; // 连接交给包装流关闭
+            return new WebResourceResponse(mime, charset, status, reason, rh, wrapped);
+        } catch (Exception e) {
+            if (conn != null) {
+                try { conn.disconnect(); } catch (Exception ignored) {
+                }
+            }
+            return textResp(502, "text/plain", "[stream] " + e);
         }
     }
 
@@ -402,6 +553,52 @@ public class MainActivity extends Activity {
             return textResp(502, "text/plain", "[proxy] " + e);
         } finally {
             if (conn != null) conn.disconnect();
+        }
+    }
+
+    /* ------------------------------ 全屏支持 ------------------------------ */
+
+    /** 系统栏显隐：沉浸式全屏或恢复普通状态（带主题的浅色状态栏标记） */
+    private void applySystemUi(boolean immersive) {
+        Window window = getWindow();
+        if (window == null) return;
+        View decor = window.getDecorView();
+        int flags = decor.getSystemUiVisibility();
+        int immersiveFlags = View.SYSTEM_UI_FLAG_FULLSCREEN
+                | View.SYSTEM_UI_FLAG_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_IMMERSIVE_STICKY
+                | View.SYSTEM_UI_FLAG_LAYOUT_STABLE
+                | View.SYSTEM_UI_FLAG_LAYOUT_HIDE_NAVIGATION
+                | View.SYSTEM_UI_FLAG_LAYOUT_FULLSCREEN;
+        int lightFlags = View.SYSTEM_UI_FLAG_LIGHT_STATUS_BAR | View.SYSTEM_UI_FLAG_LIGHT_NAVIGATION_BAR;
+        if (immersive) {
+            flags = (flags & ~lightFlags) | immersiveFlags;
+        } else {
+            flags &= ~immersiveFlags;
+            if (lightTheme) flags |= lightFlags;
+            else flags &= ~lightFlags;
+        }
+        decor.setSystemUiVisibility(flags);
+    }
+
+    /** 退出原生视频全屏（onShowCustomView 进入的）；notify=true 时通知 WebView 结束全屏状态 */
+    private void exitCustomView(boolean notify) {
+        if (customView == null) return;
+        View cv = customView;
+        WebChromeClient.CustomViewCallback cb = customViewCallback;
+        customView = null;
+        customViewCallback = null;
+        try {
+            if (cv.getParent() instanceof ViewGroup) ((ViewGroup) cv.getParent()).removeView(cv);
+        } catch (Exception ignored) {
+        }
+        nativeFullscreen = false;
+        if (webView != null) setContentView(webView);
+        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+        applySystemUi(false);
+        if (notify && cb != null) {
+            try { cb.onCustomViewHidden(); } catch (Exception ignored) {
+            }
         }
     }
 
@@ -650,7 +847,7 @@ public class MainActivity extends Activity {
                 o.put("platform", "android");
                 o.put("sdk", Build.VERSION.SDK_INT);
                 o.put("model", Build.MODEL);
-                String ver = "1.0.3";
+                String ver = "1.0.4";
                 try {
                     ver = getPackageManager().getPackageInfo(getPackageName(), 0).versionName;
                 } catch (Exception ignored) {
@@ -675,6 +872,45 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String saveFile(String name, String base64, String mime) {
             return MainActivity.this.saveFile(name, base64, mime);
+        }
+
+        /** 黑白主题切换时同步状态栏 / 导航栏 / WebView 底色。mode: dark | light */
+        @JavascriptInterface
+        public void setTheme(final String mode) {
+            final boolean light = "light".equals(mode);
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    lightTheme = light;
+                    int bgColor = light ? 0xFFF5F5F7 : 0xFF0E0E12;
+                    if (webView != null) webView.setBackgroundColor(bgColor);
+                    if (getWindow() != null) {
+                        getWindow().setStatusBarColor(bgColor);
+                        getWindow().setNavigationBarColor(bgColor);
+                        if (customView == null && !nativeFullscreen) applySystemUi(false);
+                    }
+                }
+            });
+        }
+
+        /** 横屏全屏：on=true 锁横屏 + 隐藏系统栏；on=false 恢复竖屏与状态栏 */
+        @JavascriptInterface
+        public void setFullscreen(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    nativeFullscreen = on;
+                    if (on) {
+                        setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_SENSOR_LANDSCAPE);
+                        applySystemUi(true);
+                    } else {
+                        if (customView == null) {
+                            setRequestedOrientation(ActivityInfo.SCREEN_ORIENTATION_PORTRAIT);
+                            applySystemUi(false);
+                        }
+                    }
+                }
+            });
         }
 
         @JavascriptInterface

@@ -8,6 +8,8 @@ import * as HTTP from './http.js';
 import * as Store from './store.js';
 import { TaskQueue, fetchChapterImages, cbzBytesFromRecord, triggerDownload } from './downloader.js';
 import { MangaReader, NovelReader } from './reader.js';
+import { AnimePlayer, probeAnimeSource } from './anime.js';
+import { ANIME_MACCM_SCRIPT } from './anime-sources.js';
 
 /* ========================================================================== */
 /*                                  基础                                      */
@@ -17,16 +19,21 @@ const SETTINGS_KEY = 'ng.settings.v1';
 const SHELF_KEY = 'ng.shelf.v1';
 const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
-const VERSION = '1.0.3';
+const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
+const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
+const VERSION = '1.0.8';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
   brightness: 1,
   novelFont: 18,
-  novelTheme: 'dark',
+  novelTheme: 'auto',
   showR18: false,
   concurrency: 3,
   storeUrl: '',
+  themeMode: 'dark',      // dark 黑 / light 白 / auto 跟随系统
+  themeAccent: 'mono',    // mono 黑白 / violet 原版 / blue / green / orange / custom
+  themeCustom: '#7c5cff',
 };
 
 const storage = {
@@ -49,15 +56,155 @@ let settings = { ...DEFAULT_SETTINGS, ...loadJSON(SETTINGS_KEY, {}) };
 let shelf = loadJSON(SHELF_KEY, {});        // key -> { book, addedAt, progress }
 let history = loadJSON(HISTORY_KEY, []);    // [{ key, book, chapterId, chapterTitle, chapterIndex, pageIndex, totalPages, ratio, updatedAt }]
 let marks = loadJSON(MARKS_KEY, []);        // [{ id, key, book, chapterId, chapterTitle, chapterIndex, pageIndex, total, createdAt }]
+let searchHistory = loadJSON(SEARCH_HISTORY_KEY, []); // [keyword, ...] 最近搜索在前
 
 if (!shelf || typeof shelf !== 'object') shelf = {};
 if (!Array.isArray(history)) history = [];
 if (!Array.isArray(marks)) marks = [];
+if (!Array.isArray(searchHistory)) searchHistory = [];
+searchHistory = searchHistory.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
 
 function saveSettings() { storage.set(SETTINGS_KEY, JSON.stringify(settings)); }
 function saveShelf() { storage.set(SHELF_KEY, JSON.stringify(shelf)); }
 function saveHistory() { storage.set(HISTORY_KEY, JSON.stringify(history)); }
 function saveMarks() { storage.set(MARKS_KEY, JSON.stringify(marks)); }
+function saveSearchHistory() { storage.set(SEARCH_HISTORY_KEY, JSON.stringify(searchHistory)); }
+
+const SEARCH_HISTORY_MAX = 20;
+
+function addSearchHistory(q) {
+  const word = String(q || '').trim();
+  if (!word) return;
+  searchHistory = [word, ...searchHistory.filter((x) => x !== word)].slice(0, SEARCH_HISTORY_MAX);
+  saveSearchHistory();
+}
+
+function removeSearchHistory(q) {
+  const word = String(q || '').trim();
+  searchHistory = searchHistory.filter((x) => x !== word);
+  saveSearchHistory();
+}
+
+/* --------------------------- 外观主题（黑 / 白 / 自定义） --------------------------- */
+
+const THEME_ACCENTS = {
+  violet: { a: '#7c5cff', b: '#ff5c8a' },
+  blue: { a: '#3b82f6', b: '#22d3ee' },
+  green: { a: '#22c55e', b: '#14a37f' },
+  orange: { a: '#f97316', b: '#f43f5e' },
+};
+
+const THEME_PRESETS = [
+  ['mono', '黑白'],
+  ['violet', '原版'],
+  ['blue', '海蓝'],
+  ['green', '森绿'],
+  ['orange', '落日'],
+  ['custom', '自定义'],
+];
+
+function resolveThemeMode() {
+  const m = settings.themeMode;
+  if (m === 'light' || m === 'dark') return m;
+  try {
+    return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
+  } catch (e) {
+    return 'dark';
+  }
+}
+
+function parseHexColor(hex) {
+  const s = String(hex || '').trim().replace(/^#/, '');
+  const full = s.length === 3 ? s.split('').map((c) => c + c).join('') : s;
+  if (!/^[0-9a-fA-F]{6}$/.test(full)) return null;
+  return [parseInt(full.slice(0, 2), 16), parseInt(full.slice(2, 4), 16), parseInt(full.slice(4, 6), 16)];
+}
+
+function hexOf(rgb) {
+  return '#' + rgb.map((v) => Math.max(0, Math.min(255, Math.round(v))).toString(16).padStart(2, '0')).join('');
+}
+
+function mixHex(rgb, target, ratio) {
+  return rgb.map((v, i) => v + (target[i] - v) * ratio);
+}
+
+function lumOf(rgb) {
+  const ch = rgb.map((v) => {
+    const c = v / 255;
+    return c <= 0.03928 ? c / 12.92 : Math.pow((c + 0.055) / 1.055, 2.4);
+  });
+  return 0.2126 * ch[0] + 0.7152 * ch[1] + 0.0722 * ch[2];
+}
+
+function contrastOf(l1, l2) {
+  const hi = Math.max(l1, l2);
+  const lo = Math.min(l1, l2);
+  return (hi + 0.05) / (lo + 0.05);
+}
+
+function normalizeThemeHex(text) {
+  const rgb = parseHexColor(text);
+  return rgb ? hexOf(rgb) : null;
+}
+
+function resolveThemeAccent(mode) {
+  const key = settings.themeAccent || 'mono';
+  if (key === 'mono') {
+    return mode === 'dark' ? { a: '#e6e6e6', b: '#e6e6e6' } : { a: '#1c1c20', b: '#1c1c20' };
+  }
+  if (key === 'custom') {
+    const c = normalizeThemeHex(settings.themeCustom) || '#7c5cff';
+    return { a: c, b: c };
+  }
+  const p = THEME_ACCENTS[key] || THEME_ACCENTS.violet;
+  return { a: p.a, b: p.b };
+}
+
+function themeSwatchStyle(key, mode) {
+  if (key === 'mono') {
+    return mode === 'dark'
+      ? 'linear-gradient(135deg, #f2f2f2, #1a1a1e)'
+      : 'linear-gradient(135deg, #ffffff, #1c1c20)';
+  }
+  if (key === 'custom') {
+    return 'conic-gradient(from 0deg, #ff5c5c, #ffb15c, #f7f36a, #6ee7a0, #5cc8ff, #7c5cff, #ff5c8a, #ff5c5c)';
+  }
+  const p = THEME_ACCENTS[key] || THEME_ACCENTS.violet;
+  return 'linear-gradient(135deg, ' + p.a + ', ' + p.b + ')';
+}
+
+function applyTheme() {
+  const mode = resolveThemeMode();
+  const root = document.documentElement;
+  root.setAttribute('data-theme', mode);
+  try { root.style.colorScheme = mode; } catch (e) { /* ignore */ }
+  const acc = resolveThemeAccent(mode);
+  const ra = parseHexColor(acc.a) || [124, 92, 255];
+  const rb = parseHexColor(acc.b) || ra;
+  const bgLum = lumOf(mode === 'dark' ? [14, 14, 18] : [245, 245, 247]);
+  // 强调色作为文字颜色：和背景对比不够时自动加亮 / 压暗
+  let ink = ra;
+  for (let i = 0; i <= 10 && contrastOf(lumOf(ink), bgLum) < 4.5; i++) {
+    ink = mixHex(ra, mode === 'dark' ? [255, 255, 255] : [0, 0, 0], Math.min(1, (i + 1) * 0.12));
+  }
+  // 强调色上的文字（按钮 / 选中态）：按渐变两端的平均亮度挑黑字或白字
+  const avgLum = (lumOf(ra) + lumOf(rb)) / 2;
+  const onAccent = avgLum > 0.38 ? '#111114' : '#ffffff';
+  const soft = mode === 'dark' ? mixHex(ra, [255, 255, 255], 0.5) : mixHex(ra, [0, 0, 0], 0.35);
+  const s = root.style;
+  s.setProperty('--accent', acc.a);
+  s.setProperty('--accent2', acc.b);
+  s.setProperty('--accent-rgb', ra.join(', '));
+  s.setProperty('--accent2-rgb', rb.join(', '));
+  s.setProperty('--accent-ink', hexOf(ink));
+  s.setProperty('--accent-soft', hexOf(soft));
+  s.setProperty('--on-accent', onAccent);
+  const meta = document.querySelector('meta[name="theme-color"]');
+  if (meta) meta.setAttribute('content', mode === 'dark' ? '#0e0e12' : '#f5f5f7');
+  try {
+    if (window.Native && window.Native.setTheme) window.Native.setTheme(mode);
+  } catch (e) { /* 旧版壳没有这个方法，忽略 */ }
+}
 
 /* --------------------------- 本地缓存（秒开 / 离线兜底） --------------------------- */
 
@@ -97,20 +244,28 @@ function writeChapterCache(key, list) {
   } catch (e) { /* ignore */ }
 }
 
+/** 首页可展示的来源：只取当前类型、已启用、非成人的来源 */
+function homeSources(kind) {
+  const k = kind || state.home.kind || 'manga';
+  return activeSources().filter((p) => (p.kind || 'manga') === k && !p.nsfw);
+}
+
 function readHomeCache(tab) {
   try {
     const all = loadCacheObj(HOME_CACHE_KEY);
     const rec = all[tab];
     if (!rec || !Array.isArray(rec.items)) return null;
     if (Date.now() - (rec.ts || 0) > HOME_CACHE_TTL) return null;
-    return rec.items;
+    // 旧缓存里可能混进了成人条目，这里再筛一遍
+    return rec.items.filter((it) => it && !it.nsfw);
   } catch (e) { return null; }
 }
 
 function writeHomeCache(tab, items) {
   try {
     const all = loadCacheObj(HOME_CACHE_KEY);
-    all[tab] = { ts: Date.now(), items: (items || []).slice(0, CACHE_MAX_HOME) };
+    const clean = (items || []).filter((it) => it && !it.nsfw);
+    all[tab] = { ts: Date.now(), items: clean.slice(0, CACHE_MAX_HOME) };
     storage.set(HOME_CACHE_KEY, JSON.stringify(all));
   } catch (e) { /* ignore */ }
 }
@@ -195,16 +350,18 @@ const state = {
   view: 'home',
   params: {},
   nav: [],
-  home: { tab: 'hot', items: [], page: 1, loading: false, error: '' },
+  home: { kind: 'manga', tab: 'hot', sourceId: '', items: [], page: 1, loading: false, error: '', noMore: false },
   search: { q: '', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
   detail: { book: null, chapters: [], loading: false, error: '', sel: new Set() },
-  zones: { tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false },
+  zones: { tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false, noMore: false, loadSeq: 0, catsSeq: 0 },
   shelfTab: 'shelf',
   downloadRecords: null,
   storageInfo: null,
   storeItems: null,
   storeLoading: false,
   storeError: '',
+  animeHealth: loadJSON(ANIME_HEALTH_KEY, {}),
+  animeProbing: false,
 };
 
 const BOOKS = new Map();
@@ -235,10 +392,14 @@ function toast(msg, isErr = false) {
 
 function placeholderCover(text) {
   const label = esc(String(text || '南宫漫画').slice(0, 12));
-  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="420"><rect width="300" height="420" fill="#23243a"/>'
-    + '<rect x="24" y="24" width="252" height="372" rx="14" fill="#2c2e4c"/>'
-    + '<text x="150" y="215" font-size="22" fill="#aab0d8" text-anchor="middle" font-family="sans-serif">' + label + '</text>'
-    + '<text x="150" y="250" font-size="14" fill="#7e84ab" text-anchor="middle" font-family="sans-serif">南宫漫画</text></svg>';
+  const light = resolveThemeMode() === 'light';
+  const c = light
+    ? { bg: '#e4e4ea', inner: '#f3f3f7', label: '#4a4a57', sub: '#8b8b97' }
+    : { bg: '#23243a', inner: '#2c2e4c', label: '#aab0d8', sub: '#7e84ab' };
+  const svg = '<svg xmlns="http://www.w3.org/2000/svg" width="300" height="420"><rect width="300" height="420" fill="' + c.bg + '"/>'
+    + '<rect x="24" y="24" width="252" height="372" rx="14" fill="' + c.inner + '"/>'
+    + '<text x="150" y="215" font-size="22" fill="' + c.label + '" text-anchor="middle" font-family="sans-serif">' + label + '</text>'
+    + '<text x="150" y="250" font-size="14" fill="' + c.sub + '" text-anchor="middle" font-family="sans-serif">南宫漫画</text></svg>';
   return 'data:image/svg+xml;charset=utf-8,' + encodeURIComponent(svg);
 }
 
@@ -255,6 +416,7 @@ const SOURCE_REFERER = {
 function coverUrl(book) {
   if (!book || !book.cover) return placeholderCover(book && book.title);
   if (/^(data:|blob:)/i.test(book.cover)) return book.cover;
+  if (book.kind === 'anime' && !SOURCE_REFERER[book.sourceId]) return HTTP.proxyUrl(book.cover, {});
   const referer = SOURCE_REFERER[book.sourceId] || 'https://www.copy5000.com/';
   return HTTP.proxyUrl(book.cover, { Referer: referer });
 }
@@ -671,9 +833,21 @@ const novelReader = new NovelReader({
   onToast: (m) => toast(m),
 });
 
+const animePlayer = new AnimePlayer({
+  getRuntime,
+  onClose: () => { render(); },
+  onProgress: recordProgress,
+  onToast: (m) => toast(m),
+});
+
 function openReading(book, chapters, startIndex = 0, startPage = 0) {
   if (!chapters || !chapters.length) {
     toast('章节列表还没加载好', true);
+    return;
+  }
+  if ((book.kind || 'manga') === 'anime') {
+    rememberBook(book);
+    animePlayer.open({ book, chapters, index: startIndex });
     return;
   }
   if ((book.kind || 'manga') === 'novel') {
@@ -716,11 +890,16 @@ async function loadHome(tab, more = false) {
   if (more && h.noMore) { toast('没有更多了'); return; }
   const seq = ++homeSeq;
   const tabNow = h.tab;
+  const kindNow = h.kind || 'manga';
+  // 选中的来源若已停用 / 被标为成人 / 不属当前类型，自动回到「全部来源」
+  let avail = homeSources(kindNow);
+  if (h.sourceId && !avail.some((p) => p.id === h.sourceId)) h.sourceId = '';
+  const cacheKey = kindNow + ':' + tabNow + ':' + (h.sourceId || 'all');
   const page = more ? h.page + 1 : 1;
   if (!more) {
     // 先秒开上次的首页缓存（已有列表就保留旧内容，等刷新完成再替换）
     if (!h.items.length) {
-      const cached = readHomeCache(h.tab);
+      const cached = readHomeCache(cacheKey);
       if (cached && cached.length) h.items = cached;
     }
     h.noMore = false;
@@ -728,7 +907,7 @@ async function loadHome(tab, more = false) {
   h.loading = true;
   h.error = '';
   render();
-  const sources = activeSources();
+  const sources = h.sourceId ? avail.filter((p) => p.id === h.sourceId) : avail;
   const fresh = [];
   const seen = new Set(more ? h.items.map(bookKeyOf) : []);
   const errs = [];
@@ -770,7 +949,7 @@ async function loadHome(tab, more = false) {
   const err = errs.length ? '来源加载失败｜' + errs[0] : '';
   h.error = err;
   if (more && added === 0) h.noMore = true;
-  if (!more && h.items.length) writeHomeCache(h.tab, h.items);
+  if (!more && h.items.length) writeHomeCache(cacheKey, h.items);
   render();
 }
 
@@ -780,7 +959,7 @@ async function loadSearch(more = false) {
   if (!q) { toast('请输入搜索关键词'); return; }
   if (s.loading) return;
   const page = more ? s.page + 1 : 1;
-  if (!more) { s.items = []; s.page = 1; s.noMore = false; }
+  if (!more) { s.items = []; s.page = 1; s.noMore = false; addSearchHistory(q); }
   if (more && s.noMore) { toast('没有更多了'); return; }
   s.loading = true;
   s.errors = [];
@@ -833,7 +1012,15 @@ async function openDetail(book, { silent = false } = {}) {
   try {
     const rt = getRuntime(book.sourceId);
     const chapters = await rt.chapters(book.id, book);
-    if (chapters && chapters.length) writeChapterCache(key, chapters);
+    if (chapters && chapters.length) {
+      if ((book.kind || 'manga') === 'anime') {
+        // 番剧集数多，缓存里只留轻量字段，不带播放线路，避免撑爆本地存储
+        const light = chapters.slice(0, 400).map((c) => ({ id: c.id, title: c.title, number: c.number, date: c.date || '' }));
+        writeChapterCache(key, light);
+      } else {
+        writeChapterCache(key, chapters);
+      }
+    }
     if (state.detail.book === book) {
       state.detail.chapters = chapters || [];
       state.detail.loading = false;
@@ -857,33 +1044,53 @@ async function openDetail(book, { silent = false } = {}) {
 
 async function loadZoneCats(force = false) {
   const z = state.zones;
-  if (z.loadingCats) return;
   if (z.inited && !force) return;
+  if (z.loadingCats && !force) return;
+  // 成人内容未开启时，R18 分区一律回到漫画分区，避免残留状态泄露成人分类
+  if (z.tab === 'r18' && !settings.showR18) {
+    z.tab = 'manga';
+    z.cat = null;
+    z.cats = [];
+    z.items = [];
+  }
+  const seq = z.catsSeq = (z.catsSeq || 0) + 1;
+  const tab = z.tab;
   z.loadingCats = true;
   z.catError = '';
   z.cat = null;
   z.items = [];
+  z.cats = [];
+  z.loadSeq = (z.loadSeq || 0) + 1;
+  z.loading = false;
   render();
-  const sources = activeSources().filter((p) => (z.tab === 'r18' ? true : (p.kind || 'manga') === z.tab));
-  const out = [];
+  const sources = activeSources().filter((p) => (tab === 'r18' ? true : (p.kind || 'manga') === tab));
   const errs = [];
   await Promise.all(sources.map(async (p) => {
     try {
       const rt = getRuntime(p.id);
       const cats = await rt.categories();
+      if ((z.catsSeq || 0) !== seq) return; // 已切换分区，丢弃旧结果
+      const added = [];
       for (const c of cats) {
         const item = { ...c, kind: p.kind || 'manga', sourceName: p.name };
-        if (z.tab === 'r18') {
-          if (item.nsfw) out.push(item);
-        } else {
-          out.push(item);
+        if (tab === 'r18') {
+          if (item.nsfw) added.push(item);
+        } else if (!item.nsfw) {
+          // 普通分区只展示非成人分类；成人分类只在 R18 专区出现
+          added.push(item);
         }
       }
+      if (added.length) {
+        z.cats.push(...added);
+        render();
+      }
     } catch (e) {
+      if ((z.catsSeq || 0) !== seq) return;
       errs.push(p.name + '：' + (e && e.message ? e.message : e));
+      z.catError = errs[0];
     }
   }));
-  z.cats = out;
+  if ((z.catsSeq || 0) !== seq) return;
   z.loadingCats = false;
   z.inited = true;
   z.catError = errs.length ? errs[0] : '';
@@ -892,14 +1099,18 @@ async function loadZoneCats(force = false) {
 
 async function loadZoneCat(cat, more = false) {
   const z = state.zones;
+  let seq = z.loadSeq || 0;
   if (!more) {
     z.cat = cat;
     z.items = [];
     z.page = 1;
     z.noMore = false;
     z.error = '';
+    z.loading = false;
+    seq = z.loadSeq = (z.loadSeq || 0) + 1;
+  } else if (z.loading) {
+    return;
   }
-  if (z.loading) return;
   if (more && z.noMore) { toast('没有更多了'); return; }
   const page = more ? z.page + 1 : 1;
   z.loading = true;
@@ -907,6 +1118,7 @@ async function loadZoneCat(cat, more = false) {
   try {
     const rt = getRuntime(cat.sourceId);
     let items = await rt.category(cat.id, page);
+    if ((z.loadSeq || 0) !== seq) return; // 已切换 / 关闭分类，丢弃旧结果
     items = (items || []).filter((it) => {
       const nsfw = !!it.nsfw;
       return z.tab === 'r18' ? true : !nsfw;
@@ -925,8 +1137,10 @@ async function loadZoneCat(cat, more = false) {
     z.page = page;
     if (more && added === 0) z.noMore = true;
   } catch (e) {
+    if ((z.loadSeq || 0) !== seq) return;
     z.error = (e && e.message) || String(e);
   }
+  if ((z.loadSeq || 0) !== seq) return;
   z.loading = false;
   render();
 }
@@ -1088,6 +1302,7 @@ function profileObject() {
     shelf: Object.values(shelf),
     history,
     marks,
+    searchHistory,
     plugins: pm.list().map((p) => ({
       plugin: JSON.parse(pm.exportJson(p.id)),
       enabled: p.enabled,
@@ -1127,6 +1342,10 @@ function applyProfile(data) {
   saveHistory();
   marks = Array.isArray(data.marks) ? data.marks : [];
   saveMarks();
+  searchHistory = Array.isArray(data.searchHistory)
+    ? data.searchHistory.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim()).slice(0, SEARCH_HISTORY_MAX)
+    : [];
+  saveSearchHistory();
   if (Array.isArray(data.plugins)) {
     for (const rec of data.plugins) {
       const p = rec && rec.plugin ? rec.plugin : rec;
@@ -1143,6 +1362,7 @@ function applyProfile(data) {
   state.zones.cat = null;
   state.zones.cats = [];
   state.downloadRecords = null;
+  applyTheme();
 }
 
 async function importProfileFromFile() {
@@ -1159,10 +1379,11 @@ async function importProfileFromFile() {
     }
     const ok = await sheetConfirm(
       '导入用户数据',
-      '<p>将覆盖本机书架、历史、书签与设置，并合并来源插件。</p>'
+      '<p>将覆盖本机书架、历史、书签、搜索历史与设置，并合并来源插件。</p>'
       + '<p>书架 ' + (Array.isArray(data.shelf) ? data.shelf.length : 0) + ' 本 · 历史 '
       + (Array.isArray(data.history) ? data.history.length : 0) + ' 条 · 书签 '
-      + (Array.isArray(data.marks) ? data.marks.length : 0) + ' 个</p>',
+      + (Array.isArray(data.marks) ? data.marks.length : 0) + ' 个 · 搜索历史 '
+      + (Array.isArray(data.searchHistory) ? data.searchHistory.length : 0) + ' 条</p>',
       '确认导入', '取消',
     );
     if (!ok) return;
@@ -1191,10 +1412,25 @@ function go(view, params = {}) {
   render();
 }
 
+function closeZoneCat() {
+  const z = state.zones;
+  if (!z.cat) return false;
+  z.cat = null;
+  z.items = [];
+  z.page = 1;
+  z.error = '';
+  z.noMore = false;
+  z.loading = false;
+  z.loadSeq = (z.loadSeq || 0) + 1;
+  return true;
+}
+
 function switchTab(tab) {
   state.nav = [];
   state.view = tab;
   state.params = {};
+  // 重新点底部「专区」标签：回到分类列表，不停在上一次打开的分类里
+  if (tab === 'zones') closeZoneCat();
   render();
   if (tab === 'home' && !state.home.items.length) loadHome(state.home.tab);
   if (tab === 'zones' && !state.zones.inited && !state.zones.loadingCats) loadZoneCats();
@@ -1210,6 +1446,11 @@ function back() {
     if (state.view === 'downloads') refreshDownloadRecords();
     return true;
   }
+  // 专区的分类详情：先退回专区分类列表，不直接跳回首页
+  if (state.view === 'zones' && closeZoneCat()) {
+    render();
+    return true;
+  }
   if (state.view !== 'home') {
     state.view = 'home';
     state.params = {};
@@ -1220,6 +1461,10 @@ function back() {
 }
 
 function onBack() {
+  if (animePlayer.isOpen) {
+    if (animePlayer.isFullscreen) { animePlayer.setFullscreen(false); return true; }
+    animePlayer.close(); return true;
+  }
   if (mangaReader.isOpen) { mangaReader.close(); return true; }
   if (novelReader.isOpen) { novelReader.close(); return true; }
   const sheetRoot = document.getElementById('sheet-root');
@@ -1246,9 +1491,9 @@ function tabbar() {
     + '<span class="tab-icon">' + icon + '</span><span>' + label + '</span></button>').join('') + '</nav>';
 }
 
-function topbar({ title = '', back: hasBack = false, right = '' } = {}) {
+function topbar({ title = '', back: hasBack = false, right = '', backAct = 'back' } = {}) {
   return '<header class="topbar">'
-    + (hasBack ? '<button class="icon-btn" data-act="back">‹</button>' : '')
+    + (hasBack ? '<button class="icon-btn" data-act="' + esc(backAct) + '">‹</button>' : '')
     + '<div class="topbar-title ellipsis">' + esc(title) + '</div>'
     + '<div class="topbar-right">' + right + '</div></header>';
 }
@@ -1262,7 +1507,9 @@ function sourceBadge(b, mini) {
 function bookCard(b) {
   const key = bookKeyOf(b);
   rememberBook(b);
-  const kindTag = (b.kind || 'manga') === 'novel' ? '<span class="badge kind-novel">小说</span>' : '';
+  const kind = b.kind || 'manga';
+  const kindTag = kind === 'novel' ? '<span class="badge kind-novel">小说</span>'
+    : (kind === 'anime' ? '<span class="badge kind-anime">动漫</span>' : '');
   const nsfwTag = b.nsfw ? '<span class="badge kind-r18">R18</span>' : '';
   return '<div class="card" data-act="book" data-key="' + esc(key) + '">'
     + '<div class="cover-wrap"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt="" onerror="this.style.visibility=\'hidden\'">'
@@ -1293,13 +1540,14 @@ function segRow(items, current, act) {
 
 function viewHome() {
   const h = state.home;
+  const kindLabel = h.kind === 'anime' ? '动漫' : (h.kind === 'novel' ? '小说' : '漫画');
   let body;
   if (!h.items.length && h.loading) {
-    body = skeleton('正在加载' + (h.tab === 'latest' ? '最新更新' : '热门') + '…');
+    body = skeleton('正在加载' + kindLabel + (h.tab === 'latest' ? '最新更新' : '热门') + '…');
   } else if (!h.items.length && h.error) {
     body = emptyHtml(h.error, '<button class="btn" data-act="home-refresh">重试</button>');
   } else if (!h.items.length) {
-    body = emptyHtml('没有拿到内容，检查一下网络或启用更多来源。',
+    body = emptyHtml('没有拿到' + kindLabel + '内容，检查一下网络或启用更多' + kindLabel + '来源。',
       '<button class="btn" data-act="home-refresh">刷新</button>'
       + '<button class="btn" data-act="nav" data-view="store">看看源商店</button>');
   } else {
@@ -1307,8 +1555,18 @@ function viewHome() {
       + gridHtml(h.items)
       + (h.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="home-more">加载更多</button>');
   }
+  const kinds = segRow([['manga', '漫画'], ['anime', '动漫'], ['novel', '小说']], h.kind || 'manga', 'home-kind');
+  const srcs = homeSources(h.kind);
+  const srcRow = srcs.length
+    ? '<div class="src-row">'
+      + '<button class="chip' + (!h.sourceId ? ' on' : '') + '" data-act="home-source" data-source="">全部来源</button>'
+      + srcs.map((p) => '<button class="chip' + (h.sourceId === p.id ? ' on' : '') + '" data-act="home-source" data-source="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('')
+      + '</div>'
+    : '';
   return '<header class="topbar"><div class="brand">' + esc(APP_NAME) + '</div></header>'
-    + '<div class="searchbar" data-act="nav" data-view="search"><span class="sb-icon">⌕</span> 搜索漫画 / 小说…</div>'
+    + '<div class="searchbar" data-act="nav" data-view="search"><span class="sb-icon">⌕</span> 搜索漫画 / 动漫 / 小说…</div>'
+    + kinds
+    + srcRow
     + segRow([['hot', '热门'], ['latest', '最新更新']], h.tab, 'home-tab')
     + body;
 }
@@ -1323,10 +1581,19 @@ function viewSearch() {
   else if (!s.searched) body = emptyHtml('输入关键词，在所有启用的来源里一起搜。');
   else if (!s.items.length) body = emptyHtml(errors ? '没有搜到结果。部分来源报错，见上方。' : '没有搜到相关结果。', '');
   else body = errors + gridHtml(s.items) + (s.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="search-more">加载更多</button>');
+  const historyHtml = searchHistory.length
+    ? '<div class="search-history"><div class="sh-head"><span>搜索历史</span>'
+      + '<button class="btn small" data-act="clear-search-history">清空</button></div>'
+      + '<div class="sh-list">' + searchHistory.map((q) =>
+        '<div class="sh-item"><button class="sh-word" data-act="search-history" data-q="' + esc(q) + '">' + esc(q) + '</button>'
+        + '<button class="sh-del" data-act="del-search-history" data-q="' + esc(q) + '" aria-label="删除搜索记录">✕</button></div>').join('')
+      + '</div></div>'
+    : '';
   return '<header class="topbar"><button class="icon-btn" data-act="back">‹</button>'
-    + '<form id="search-form" class="search-form"><input id="search-input" class="search-input" type="search" placeholder="漫画 / 小说关键词" value="' + esc(s.q) + '">'
+    + '<form id="search-form" class="search-form"><input id="search-input" class="search-input" type="search" placeholder="漫画 / 动漫 / 小说关键词" value="' + esc(s.q) + '">'
     + '<button class="btn primary" type="submit">搜索</button></form></header>'
     + '<div class="hint">当前启用 ' + activeSources().length + ' 个来源，合并搜索。</div>'
+    + historyHtml
     + body;
 }
 
@@ -1334,9 +1601,20 @@ function viewSearch() {
 
 function viewZones() {
   const z = state.zones;
-  const tabs = [['manga', '漫画'], ['novel', '小说']];
+  // 关掉成人内容后，若还停留在 R18 分区则自动切回漫画
+  if (z.tab === 'r18' && !settings.showR18) {
+    z.tab = 'manga';
+    z.cat = null;
+    z.cats = [];
+    z.items = [];
+    z.inited = false;
+  }
+  const tabs = [['manga', '漫画'], ['novel', '小说'], ['anime', '动漫']];
   if (settings.showR18) tabs.push(['r18', 'R18 专区']);
   const seg = segRow(tabs, z.tab, 'zone-tab');
+  const animeHint = z.tab === 'anime'
+    ? '<div class="hint">公开番剧源按分类聚合 · <button class="btn small" data-act="nav" data-view="anime-health">源测速</button></div>'
+    : '';
 
   if (z.cat) {
     let body;
@@ -1346,7 +1624,8 @@ function viewZones() {
     else {
       body = gridHtml(z.items) + (z.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="zone-more">加载更多</button>');
     }
-    return topbar({ title: z.cat.name, back: true, right: '<span class="badge src">' + esc(z.cat.sourceName || '') + '</span>' })
+    return topbar({ title: z.cat.name, back: true, backAct: 'zone-back', right: '<span class="badge src">' + esc(z.cat.sourceName || '') + '</span>' })
+      + animeHint
       + '<div class="hint">' + (z.tab === 'r18' ? 'R18 专区 · ' : '') + '共 ' + z.items.length + ' 本</div>'
       + body;
   }
@@ -1382,8 +1661,9 @@ function viewZones() {
   }
 
   return '<header class="topbar"><div class="brand">专区</div>'
-    + '<div class="topbar-right"><button class="icon-btn" data-act="zone-refresh" title="刷新分类">↻</button></div></header>'
-    + seg + body;
+    + '<div class="topbar-right"><button class="icon-btn" data-act="nav" data-view="anime-health" title="动漫源测速">⚡</button>'
+    + '<button class="icon-btn" data-act="zone-refresh" title="刷新分类">↻</button></div></header>'
+    + seg + animeHint + body;
 }
 
 /* ------------------------------ 书架 / 历史 / 书签 ------------------------------ */
@@ -1458,6 +1738,7 @@ function viewMe() {
     : '点击刷新存储信息';
   const items = [
     ['downloads', '下载管理', '已下载章节 · 导出 CBZ / TXT'],
+    ['anime-health', '动漫源测速', '延迟 · 流畅度 · 可用性检测'],
     ['store', '源商店', '浏览并安装可选来源'],
     ['sources', '漫画源与插件', '启停 / 编辑 / 导入导出 / 分享码'],
     ['settings', '设置', '成人内容 · 阅读 · 存储'],
@@ -1487,6 +1768,9 @@ function viewDetail() {
   const onShelf = !!shelf[key];
   const prog = progressEntryOf(b);
   const isNovel = (b.kind || 'manga') === 'novel';
+  const isAnime = (b.kind || 'manga') === 'anime';
+  const kindLabel = isAnime ? '动漫' : (isNovel ? '小说' : '漫画');
+  const kindClass = isAnime ? 'kind-anime' : (isNovel ? 'kind-novel' : '');
   const progText = prog
     ? (prog.chapterTitle || '') + (prog.totalPages ? ' · 第 ' + Math.min((prog.pageIndex || 0) + 1, prog.totalPages) + '/' + prog.totalPages + ' 页' : (prog.ratio ? ' · ' + Math.round(prog.ratio * 100) + '%' : ''))
     : '';
@@ -1504,6 +1788,12 @@ function viewDetail() {
       : (d.error ? '<div class="hint err">刷新失败：' + esc(d.error) + '（显示上次缓存）</div>' : '');
     chHtml = refreshHint + d.chapters.map((c, i) => {
       const sel = d.sel.has(i);
+      if (isAnime) {
+        return '<div class="ch-row' + (i === 0 ? ' sel' : '') + '">'
+          + '<button class="ch-title" data-act="ch-read" data-idx="' + i + '">▶ ' + esc(c.title) + '</button>'
+          + '<span class="ch-date">' + esc(c.date || '') + '</span>'
+          + '</div>';
+      }
       return '<div class="ch-row' + (sel ? ' sel' : '') + '">'
         + '<button class="ch-box" data-act="ch-select" data-idx="' + i + '">' + (sel ? '✓' : '') + '</button>'
         + '<button class="ch-title" data-act="ch-read" data-idx="' + i + '">' + esc(c.title) + '</button>'
@@ -1515,11 +1805,11 @@ function viewDetail() {
 
   const selCount = d.sel.size;
   const actions = '<div class="action-row">'
-    + '<button class="btn primary grow" data-act="read-start">' + (prog ? '继续阅读' : (isNovel ? '开始阅读' : '从头阅读')) + '</button>'
+    + '<button class="btn primary grow" data-act="read-start">' + (isAnime ? (prog ? '继续播放' : '开始播放') : (prog ? '继续阅读' : (isNovel ? '开始阅读' : '从头阅读'))) + '</button>'
     + '<button class="btn' + (onShelf ? ' on' : '') + '" data-act="shelf-toggle">' + (onShelf ? '已收藏' : '加书架') + '</button>'
     + '</div>';
 
-  const selectBar = d.chapters.length
+  const selectBar = d.chapters.length && !isAnime
     ? '<div class="select-bar"><button class="btn small" data-act="sel-all">' + (selCount === d.chapters.length ? '取消全选' : '全选') + '</button>'
       + '<span class="grow">已选 ' + selCount + ' 话</span>'
       + '<button class="btn small primary" data-act="dl-selected"' + (selCount ? '' : ' disabled') + '>下载选中</button></div>'
@@ -1527,7 +1817,7 @@ function viewDetail() {
 
   return '<header class="topbar"><button class="icon-btn" data-act="back">‹</button>'
     + '<div class="topbar-title ellipsis">' + esc(b.title) + '</div>'
-    + '<div class="topbar-right"><span class="badge ' + (isNovel ? 'kind-novel' : '') + '">' + (isNovel ? '小说' : '漫画') + '</span></div></header>'
+    + '<div class="topbar-right"><span class="badge ' + kindClass + '">' + kindLabel + '</span></div></header>'
     + '<div class="detail-hero">'
     + '<div class="detail-cover"><img src="' + esc(coverUrl(b)) + '" alt="">' + sourceBadge(b, true) + '</div>'
     + '<div class="detail-meta">'
@@ -1537,9 +1827,9 @@ function viewDetail() {
     + (b.tags && b.tags.length ? '<div class="tags">' + b.tags.slice(0, 12).map((t) => '<span class="tag">' + esc(t) + '</span>').join('') + '</div>' : '')
     + '</div></div>'
     + (b.description ? '<div class="desc">' + esc(b.description) + '</div>' : '')
-    + (progText ? '<div class="hint">上次读到：' + esc(progText) + '</div>' : '')
+    + (progText ? '<div class="hint">' + (isAnime ? '上次看到：' : '上次读到：') + esc(progText) + '</div>' : '')
     + actions
-    + '<div class="hint" id="detail-task-summary">' + esc(taskSummary()) + '</div>'
+    + (isAnime ? '' : '<div class="hint" id="detail-task-summary">' + esc(taskSummary()) + '</div>')
     + selectBar
     + '<div class="chapter-list">' + chHtml + '</div>';
 }
@@ -1598,7 +1888,8 @@ function viewDownloads() {
 function viewSources() {
   const list = pm.list();
   const html = list.map((p) => {
-    const kindLabel = (p.kind === 'novel' ? '小说' : '漫画') + (p.builtin ? ' · 内置' : '');
+    const kindName = p.kind === 'anime' ? '动漫' : (p.kind === 'novel' ? '小说' : '漫画');
+    const kindLabel = kindName + (p.builtin ? ' · 内置' : '');
     return '<div class="src-item">'
       + '<div class="src-head"><b class="ellipsis">' + esc(p.name) + '</b>'
       + '<button class="switch' + (p.enabled ? ' on' : '') + '" data-act="src-toggle" data-id="' + esc(p.id) + '" aria-label="启用"><i></i></button></div>'
@@ -1638,7 +1929,7 @@ function viewStore() {
         return '<div class="src-item">'
           + '<div class="src-head"><b class="ellipsis">' + esc(it.name) + '</b>'
           + '<button class="btn small ' + (on ? 'on' : 'primary') + '" data-act="store-install" data-id="' + esc(it.id) + '">' + (on ? '已启用' : installed ? '启用' : '安装') + '</button></div>'
-          + '<div class="src-meta">' + (it.kind === 'novel' ? '小说' : '漫画') + ' · v' + esc(it.version || '') + (it.nsfw ? ' · NSFW' : '') + (it.remote ? ' · 远程' : ' · 内置') + '</div>'
+          + '<div class="src-meta">' + (it.kind === 'anime' ? '动漫' : (it.kind === 'novel' ? '小说' : '漫画')) + ' · v' + esc(it.version || '') + (it.nsfw ? ' · NSFW' : '') + (it.remote ? ' · 远程' : ' · 内置') + '</div>'
           + (it.description ? '<div class="src-desc">' + esc(it.description) + '</div>' : '')
           + '</div>';
       }).join('');
@@ -1655,7 +1946,28 @@ function viewSettings() {
   const usage = si && si.usage !== null ? humanSize(si.usage) : '计算中…';
   const quota = si && si.quota ? humanSize(si.quota) : '-';
   const readerModes = [['scroll', '滚屏（默认）'], ['single', '单页横滑']];
+  const mode = (settings.themeMode === 'light' || settings.themeMode === 'auto') ? settings.themeMode : 'dark';
+  const curAccent = settings.themeAccent || 'mono';
+  const resolvedMode = resolveThemeMode();
+  const customHex = normalizeThemeHex(settings.themeCustom) || '#7c5cff';
+  const modeBtns = [['dark', '黑（深色）'], ['light', '白（浅色）'], ['auto', '跟随系统']]
+    .map(([v, t]) => '<button class="seg' + (mode === v ? ' on' : '') + '" data-act="theme-mode" data-mode="' + v + '">' + t + '</button>').join('');
+  const swatches = THEME_PRESETS
+    .map(([k, t]) => '<button class="swatch' + (curAccent === k ? ' on' : '') + '" data-act="theme-accent" data-accent="' + k + '"><i style="background:' + themeSwatchStyle(k, resolvedMode) + '"></i><span>' + t + '</span></button>').join('');
+  const customRow = curAccent === 'custom'
+    ? '<div class="theme-custom-row">'
+      + '<input type="color" class="theme-color-input" data-theme-color value="' + esc(customHex) + '" aria-label="自定义主题色">'
+      + '<input class="inp mono" data-theme-hex value="' + esc(customHex) + '" maxlength="7" placeholder="#7c5cff" spellcheck="false" aria-label="主题色十六进制">'
+      + '</div>' : '';
+  const novelThemeVal = (settings.novelTheme === 'dark' || settings.novelTheme === 'light') ? settings.novelTheme : 'auto';
   return topbar({ title: '设置', back: true })
+    + '<div class="block"><div class="block-title">外观</div>'
+    + '<div class="set-row col"><div><b>主题</b><small>黑白切换：黑（深色）/ 白（浅色），也可以跟随系统</small></div>'
+    + '<div class="theme-modes">' + modeBtns + '</div></div>'
+    + '<div class="set-row col"><div><b>主题色</b><small>默认黑白（单色）；也可以选预设或自定义颜色</small></div>'
+    + '<div class="theme-swatches">' + swatches + '</div>' + customRow + '</div>'
+    + '</div>'
+
     + '<div class="block">'
     + '<div class="block-title">成人内容</div>'
     + '<div class="set-row"><div><b>显示 R18 专区</b><small>开启后「专区」出现漫画 / 小说 R18 分区</small></div>'
@@ -1669,8 +1981,12 @@ function viewSettings() {
     + '<input class="rg" type="range" min="40" max="140" value="' + Math.round((Number(settings.brightness) || 1) * 100) + '" data-set="brightness" data-type="percent"></div>'
     + '<div class="set-row"><div><b>小说字号</b><small>' + settings.novelFont + 'px</small></div>'
     + '<input class="rg" type="range" min="12" max="40" step="2" value="' + settings.novelFont + '" data-set="novelFont" data-type="number"></div>'
-    + '<div class="set-row"><div><b>小说底色</b><small>深色 / 浅色</small></div>'
-    + '<select class="sel" data-set="novelTheme"><option value="dark"' + (settings.novelTheme !== 'light' ? ' selected' : '') + '>深色</option><option value="light"' + (settings.novelTheme === 'light' ? ' selected' : '') + '>浅色</option></select></div>'
+    + '<div class="set-row"><div><b>小说底色</b><small>跟随外观 / 深色 / 浅色</small></div>'
+    + '<select class="sel" data-set="novelTheme">'
+    + '<option value="auto"' + (novelThemeVal === 'auto' ? ' selected' : '') + '>跟随外观</option>'
+    + '<option value="dark"' + (novelThemeVal === 'dark' ? ' selected' : '') + '>深色</option>'
+    + '<option value="light"' + (novelThemeVal === 'light' ? ' selected' : '') + '>浅色</option>'
+    + '</select></div>'
     + '<div class="set-row"><div><b>同时下载章节数</b><small>1~6</small></div>'
     + '<input class="num" type="number" min="1" max="6" value="' + (Number(settings.concurrency) || 3) + '" data-set="concurrency" data-type="number"></div>'
     + '</div>'
@@ -1705,6 +2021,123 @@ function viewMigrate() {
     + '<div class="hint">当前本地数据：书架 ' + Object.keys(shelf).length + ' 本 · 历史 ' + history.length + ' 条 · 书签 ' + marks.length + ' 个 · 插件 ' + pm.list().length + ' 个</div>';
 }
 
+/* ------------------------------ 动漫源测速 ------------------------------ */
+
+function animeHealthList() {
+  return pm.list().filter((p) => (p.kind || 'manga') === 'anime');
+}
+
+function healthStatusOf(h) {
+  if (!h) return { label: '未测', cls: '' };
+  if (!h.ok) return { label: '不可用', cls: 'err' };
+  if (h.quality === '流畅') return { label: '流畅', cls: 'ok' };
+  if (h.quality === '一般') return { label: '一般', cls: 'mid' };
+  return { label: h.quality || '可用', cls: 'bad' };
+}
+
+function viewAnimeHealth() {
+  const list = animeHealthList();
+  const items = list.map((p) => {
+    const h = state.animeHealth[p.id];
+    const st = healthStatusOf(h);
+    const meta = h
+      ? ('延迟 ' + h.latency + ' ms · 速度 ' + (h.speedKBps ? h.speedKBps + ' KB/s' : '-') + ' · ' + nowText(h.testedAt))
+      : '尚未检测';
+    return '<div class="health-item">'
+      + '<div class="health-main">'
+      + '<div class="health-name ellipsis">' + esc(p.name) + (p.enabled ? '' : ' <span class="badge">已停用</span>') + '</div>'
+      + '<div class="health-meta">' + esc(meta) + '</div>'
+      + (h && h.message ? '<div class="health-msg">' + esc(h.message) + (h.sample ? ' · ' + esc(h.sample) : '') + '</div>' : '')
+      + '</div>'
+      + '<div class="health-side"><span class="health-tag ' + st.cls + '">' + esc(st.label) + '</span>'
+      + '<button class="btn small" data-act="anime-probe-one" data-id="' + esc(p.id) + '"' + (state.animeProbing ? ' disabled' : '') + '>测速</button>'
+      + '</div></div>';
+  }).join('');
+  const head = '<div class="block">'
+    + '<div class="row-btns">'
+    + '<button class="btn primary" data-act="anime-probe-all"' + (state.animeProbing ? ' disabled' : '') + '>' + (state.animeProbing ? '测速中…' : '一键测速') + '</button>'
+    + '<button class="btn" data-act="anime-add">添加采集站</button>'
+    + '<button class="btn" data-act="nav" data-view="sources">源管理</button>'
+    + '</div>'
+    + '<div class="hint">测每个源：接口延迟 → 能否取到剧集 → 首个 m3u8 分片下载速度（KB/s）。'
+    + '速度 ≥500 记「流畅」，≥200「一般」，≥60「卡顿」，其余「很慢 / 不可用」；只是抽样结果，不代表每部剧都稳定。</div>'
+    + '</div>';
+  return topbar({ title: '动漫源测速', back: true })
+    + head
+    + (list.length ? '<div class="health-list">' + items + '</div>' : emptyHtml('没有动漫源。可以在「漫画源与插件」里启用，或点上面的「添加采集站」。'));
+}
+
+async function runAnimeProbe(ids) {
+  if (state.animeProbing) return;
+  const all = animeHealthList();
+  const targets = ids && ids.length ? all.filter((p) => ids.indexOf(p.id) >= 0) : all;
+  if (!targets.length) { toast('没有可测的动漫源'); return; }
+  state.animeProbing = true;
+  render();
+  let cursor = 0;
+  const worker = async () => {
+    while (cursor < targets.length) {
+      const p = targets[cursor++];
+      let res;
+      if (!p.enabled) {
+        res = { ok: false, latency: 0, speedKBps: 0, quality: '不可用', message: '来源已停用', testedAt: Date.now() };
+      } else {
+        try {
+          const rt = getRuntime(p.id);
+          res = await probeAnimeSource(rt);
+        } catch (e) {
+          res = { ok: false, latency: 0, speedKBps: 0, quality: '不可用', message: (e && e.message) || String(e), testedAt: Date.now() };
+        }
+      }
+      state.animeHealth[p.id] = res;
+      try { storage.set(ANIME_HEALTH_KEY, JSON.stringify(state.animeHealth)); } catch (e) { /* ignore */ }
+      if (state.view === 'anime-health') render();
+    }
+  };
+  const workers = [];
+  for (let i = 0; i < Math.min(3, targets.length); i++) workers.push(worker());
+  await Promise.all(workers);
+  state.animeProbing = false;
+  render();
+  toast('测速完成');
+}
+
+async function addAnimeSite() {
+  const name = await sheetInput('添加动漫采集站', { placeholder: '名称，例如：某某资源', okText: '下一步' });
+  if (!name || !name.trim()) return;
+  const url = await sheetInput('采集接口地址', { placeholder: 'https://example.com/ （只填域名也可以）', okText: '添加' });
+  if (!url || !url.trim()) return;
+  let base = String(url).trim().replace(/\/+$/, '');
+  base = base.replace(/\/api\.php(?:\/provide\/vod)?.*$/i, '');
+  if (!/^https?:\/\//i.test(base)) base = 'https://' + base;
+  const id = 'anime.custom.' + Date.now().toString(36);
+  const plugin = {
+    schema: 'mangahub.plugin/1',
+    id: id,
+    name: String(name).trim(),
+    version: '1.0.0',
+    author: '用户添加',
+    description: '自定义 MacCMS V10 动漫采集站：' + base,
+    homepage: base,
+    language: 'zh',
+    kind: 'anime',
+    nsfw: false,
+    tags: ['动漫', '自定义'],
+    script: ANIME_MACCM_SCRIPT,
+    config: { baseUrl: base },
+  };
+  const r = pm.install(plugin);
+  if (r.ok) {
+    pm.setEnabled(id, true);
+    clearRuntimeCache();
+    state.zones.inited = false;
+    toast('已添加：' + plugin.name);
+  } else {
+    toast('添加失败：' + ((r.errors && r.errors[0]) || '内容无效'), true);
+  }
+  render();
+}
+
 /* ------------------------------ 总渲染 ------------------------------ */
 
 function render() {
@@ -1724,6 +2157,7 @@ function render() {
     case 'store': body = viewStore(); break;
     case 'settings': body = viewSettings(); break;
     case 'migrate': body = viewMigrate(); break;
+    case 'anime-health': body = viewAnimeHealth(); break;
     default: body = viewHome();
   }
   app.className = 'app' + (topLevel ? ' has-tabs' : '');
@@ -1760,9 +2194,52 @@ async function handleAction(act, el) {
     case 'back':
       back();
       return;
+    case 'zone-back':
+      if (closeZoneCat()) render();
+      return;
+    case 'theme-mode': {
+      const m = el.dataset.mode;
+      settings.themeMode = (m === 'light' || m === 'auto') ? m : 'dark';
+      saveSettings();
+      applyTheme();
+      toast('主题：' + (settings.themeMode === 'light' ? '浅色' : settings.themeMode === 'auto' ? '跟随系统' : '深色'));
+      render();
+      return;
+    }
+    case 'theme-accent': {
+      const k = el.dataset.accent || 'mono';
+      settings.themeAccent = k;
+      saveSettings();
+      applyTheme();
+      render();
+      return;
+    }
     case 'book': {
       const b = BOOKS.get(el.dataset.key);
       if (b) openDetail(b);
+      return;
+    }
+    case 'home-kind': {
+      const kind = el.dataset.tab || el.dataset.kind || 'manga';
+      if ((state.home.kind || 'manga') === kind) return;
+      state.home.kind = kind;
+      state.home.sourceId = '';
+      state.home.items = [];
+      state.home.page = 1;
+      state.home.noMore = false;
+      state.home.error = '';
+      loadHome(state.home.tab);
+      return;
+    }
+    case 'home-source': {
+      const src = el.dataset.source || '';
+      if ((state.home.sourceId || '') === src) return;
+      state.home.sourceId = src;
+      state.home.items = [];
+      state.home.page = 1;
+      state.home.noMore = false;
+      state.home.error = '';
+      loadHome(state.home.tab);
       return;
     }
     case 'home-tab':
@@ -1785,6 +2262,28 @@ async function handleAction(act, el) {
     case 'search-more':
       loadSearch(true);
       return;
+    case 'search-history': {
+      const q = el.dataset.q || '';
+      if (!q) return;
+      state.search.q = q;
+      state.search.items = [];
+      state.search.errors = [];
+      state.search.searched = false;
+      loadSearch(false);
+      return;
+    }
+    case 'del-search-history':
+      removeSearchHistory(el.dataset.q || '');
+      render();
+      return;
+    case 'clear-search-history': {
+      const ok = await sheetConfirm('清空搜索历史', '<p>会清空全部本地搜索记录。</p>');
+      if (!ok) return;
+      searchHistory = [];
+      saveSearchHistory();
+      render();
+      return;
+    }
     case 'zone-tab':
       if (state.zones.tab === el.dataset.tab) return;
       state.zones.tab = el.dataset.tab;
@@ -1903,9 +2402,22 @@ async function handleAction(act, el) {
       if (d.chapters[i]) openReading(d.book, d.chapters, i, 0);
       return;
     }
+    case 'anime-health':
+      go('anime-health');
+      return;
+    case 'anime-probe-all':
+      await runAnimeProbe(null);
+      return;
+    case 'anime-probe-one':
+      await runAnimeProbe([el.dataset.id]);
+      return;
+    case 'anime-add':
+      await addAnimeSite();
+      return;
     case 'dl-ch': {
       const i = Number(el.dataset.idx);
       const d = state.detail;
+      if (d.book && (d.book.kind || 'manga') === 'anime') { toast('番剧暂不支持离线下载'); return; }
       if (d.chapters[i]) enqueueDownload(d.book, d.chapters[i]);
       return;
     }
@@ -1970,6 +2482,12 @@ async function handleAction(act, el) {
         settings.showR18 = false;
         saveSettings();
         state.zones.inited = false;
+        if (state.zones.tab === 'r18') {
+          state.zones.tab = 'manga';
+          state.zones.cat = null;
+          state.zones.cats = [];
+          state.zones.items = [];
+        }
         toast('已关闭成人内容');
         render();
         return;
@@ -2122,6 +2640,20 @@ document.addEventListener('submit', (e) => {
 document.addEventListener('change', (e) => {
   const el = e.target;
   if (!el || !el.dataset) return;
+  if (el.matches('[data-theme-color]') || el.matches('[data-theme-hex]')) {
+    const hex = normalizeThemeHex(el.value);
+    if (!hex) {
+      toast('颜色格式应为 #RRGGBB', true);
+      render();
+      return;
+    }
+    settings.themeAccent = 'custom';
+    settings.themeCustom = hex;
+    saveSettings();
+    applyTheme();
+    render();
+    return;
+  }
   if (el.matches('[data-set]')) {
     const k = el.dataset.set;
     let v = el.type === 'checkbox' ? el.checked : el.value;
@@ -2158,6 +2690,17 @@ function boot() {
   for (const s of Object.values(shelf)) if (s && s.book) rememberBook(s.book);
   for (const h of history) if (h && h.book) rememberBook(h.book);
   for (const m of marks) if (m && m.book) rememberBook(m.book);
+  applyTheme();
+  try {
+    if (window.matchMedia) {
+      const mq = window.matchMedia('(prefers-color-scheme: dark)');
+      const onChange = () => {
+        if (settings.themeMode === 'auto') { applyTheme(); render(); }
+      };
+      if (mq.addEventListener) mq.addEventListener('change', onChange);
+      else if (mq.addListener) mq.addListener(onChange);
+    }
+  } catch (e) { /* ignore */ }
   render();
   loadHome('hot');
 }

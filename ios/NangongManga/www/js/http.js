@@ -53,6 +53,23 @@ export function proxyUrl(url, headers) {
   return u;
 }
 
+/** 视频流地址（HLS 分片 / MP4）：原生壳走流式代理，边收边放，支持 Range */
+export function streamUrl(url, headers) {
+  const u = String(url || '');
+  if (!u) return '';
+  if (u.startsWith('data:') || u.startsWith('blob:')) return u;
+  if (!/^https?:/i.test(u)) return u;
+  if (NATIVE) {
+    let s = ORIGIN + '/__stream?u=' + encodeURIComponent(u);
+    if (headers && Object.keys(headers).length) {
+      s += '&h=' + encodeURIComponent(JSON.stringify(headers));
+    }
+    return s;
+  }
+  if (DEV_PROXY) return '/stream?url=' + encodeURIComponent(u);
+  return u;
+}
+
 function charsetOf(contentType) {
   const m = /charset\s*=\s*"?([\w-]+)"?/i.exec(String(contentType || ''));
   return m ? m[1].toLowerCase() : '';

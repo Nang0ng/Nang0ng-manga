@@ -7,6 +7,8 @@ import {
   validatePlugin, classifyNsfw, isNsfwText, PLUGIN_SCHEMA, PACK_SCHEMA,
 } from './core.js';
 import { EXTRA_BUILTINS } from './sources.js';
+import { ANIME_BUILTINS } from './anime-sources.js';
+import { NOVEL_BUILTINS } from './novel-sources.js';
 
 export const STORAGE_KEY = 'ng.plugins.v1';
 
@@ -944,7 +946,7 @@ const BUILTINS = [
     builtin: true,
     enabled: false,
   },
-].concat(EXTRA_BUILTINS);
+].concat(EXTRA_BUILTINS).concat(ANIME_BUILTINS).concat(NOVEL_BUILTINS);
 
 export function builtinPlugins() {
   return BUILTINS.map((p) => {
@@ -1038,6 +1040,15 @@ export class PluginManager {
         this.plugins.set(b.id, { plugin: { ...b }, enabled: b.enabled !== false });
         changed = true;
         continue;
+      }
+      // 内置源元数据始终以当前版本为准：纠正旧记录里缺失/过期的成人标记、类型与名称，
+      // 否则成人源可能按普通源渲染进首页
+      if (cur.plugin.builtin) {
+        let metaChanged = false;
+        if (!!cur.plugin.nsfw !== !!b.nsfw) { cur.plugin.nsfw = !!b.nsfw; metaChanged = true; }
+        if ((cur.plugin.kind || 'manga') !== (b.kind || 'manga')) { cur.plugin.kind = b.kind || 'manga'; metaChanged = true; }
+        if (cur.plugin.name !== b.name) { cur.plugin.name = b.name; metaChanged = true; }
+        if (metaChanged) changed = true;
       }
       // 内置源升级：替换脚本与默认配置，保留启用状态与自定义配置
       // （旧版默认 baseUrl 指向已失效/空壳的 api 站，直接换成新版默认线路）
@@ -1164,7 +1175,7 @@ export function createRuntime(plugin, ctx) {
   if (!impl || typeof impl !== 'object') {
     throw new Error('插件脚本必须 return 一个对象');
   }
-  const kind = plugin.kind === 'novel' ? 'novel' : 'manga';
+  const kind = plugin.kind === 'novel' ? 'novel' : (plugin.kind === 'anime' ? 'anime' : 'manga');
   const call = (name, ...args) => (typeof impl[name] === 'function' ? impl[name](...args) : null);
 
   return {
@@ -1197,7 +1208,28 @@ export function createRuntime(plugin, ctx) {
       if (typeof impl.content !== 'function') throw new Error(plugin.name + ' 不支持正文');
       return normalizeContent(await impl.content(chapterId, chapter));
     },
+    async play(chapterId, chapter) {
+      if (typeof impl.play !== 'function') throw new Error(plugin.name + ' 不支持视频播放');
+      return normalizePlay(await impl.play(chapterId, chapter), plugin);
+    },
   };
+}
+
+/** 播放信息：{ url, type: 'hls'|'mp4', headers, lines: [{name,url,headers}] } */
+export function normalizePlay(raw, plugin) {
+  if (!raw || typeof raw !== 'object') throw new Error((plugin && plugin.name ? plugin.name + '：' : '') + '没有返回播放地址');
+  const url = String(raw.url || '').trim();
+  if (!/^https?:\/\//i.test(url)) throw new Error('播放地址无效');
+  const headers = raw.headers && typeof raw.headers === 'object' ? raw.headers : {};
+  const lines = asArray(raw.lines).map((l) => ({
+    name: String((l && l.name) || ''),
+    url: String((l && l.url) || '').trim(),
+    headers: (l && l.headers && typeof l.headers === 'object') ? l.headers : headers,
+  })).filter((l) => /^https?:\/\//i.test(l.url));
+  if (!lines.length) lines.push({ name: '默认线路', url, headers });
+  let type = String(raw.type || '').toLowerCase();
+  if (type !== 'hls' && type !== 'mp4') type = /\.m3u8(\?|#|$)/i.test(url) ? 'hls' : 'mp4';
+  return { url, type, headers, lines };
 }
 
 function asArray(v) {
