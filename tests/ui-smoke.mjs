@@ -295,6 +295,20 @@ await check('阅读器打开并渲染页面', async () => {
   const pages = await ev("document.querySelectorAll('.r-page').length");
   return has && pages === 4;
 });
+await check('阅读器底部操作栏贴底（下一话按钮不浮在屏幕中间）', async () => {
+  return await ev(`(function(){
+    var b = document.querySelector('#reader-layer .r-bottom');
+    var t = document.querySelector('#reader-layer .r-top');
+    var br = document.querySelector('#reader-layer .r-bright');
+    if (!b || !t || !br) return false;
+    var vb = b.getBoundingClientRect();
+    var vt = t.getBoundingClientRect();
+    var vr = br.getBoundingClientRect();
+    return vt.top < window.innerHeight / 4
+      && vb.top > window.innerHeight * 0.6
+      && vr.bottom <= window.innerHeight + 1;
+  })()`);
+});
 await click('#reader-layer [data-r="close"]');
 await sleep(300);
 

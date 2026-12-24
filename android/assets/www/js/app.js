@@ -21,7 +21,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.1';
+const VERSION = '1.1.2';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
