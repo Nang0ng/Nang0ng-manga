@@ -733,6 +733,81 @@ await check('被单独屏蔽的来源不出现在首页来源条', async () => {
   return !(await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"manhuagui\"]')"));
 });
 
+// 小说左右单页：真实排版 + 多种翻页方式
+await ev(`(async function(){
+  const m = await import('/js/reader.js');
+  const settings = { novelMode: 'page', novelFont: 18, novelTheme: 'dark', themeMode: 'dark', volumeKeyMode: 'follow', volumeKeys: true, volumeKeyManga: true, volumeKeyNovel: true };
+  const paras = [];
+  for (let i = 0; i < 60; i++) paras.push('第' + (i + 1) + '段。' + '这是一段用于测试左右单页排版的正文内容，包含足够多的文字来跨越多页显示。'.repeat(6));
+  const chapters = [{ id: 'c1', title: '第一章 测试' }, { id: 'c2', title: '第二章 测试' }];
+  window.__novelSettings = settings;
+  window.__novel = new m.NovelReader({
+    loadContent: async () => ({ text: paras.join('\\n') }),
+    getSettings: () => settings,
+    saveSettings: (patch) => Object.assign(settings, patch),
+    onProgress: () => {}, onToast: () => {}, onStateChange: () => {},
+  });
+  window.__novel.open({ book: { id: 'b1', sourceId: 'demo.offline', kind: 'novel', title: '测试小说' }, chapters, startIndex: 0 });
+  await new Promise((r) => setTimeout(r, 250));
+  return !!document.getElementById('novel-layer');
+})()`);
+await sleep(300);
+await check('小说左右单页：分页成功并显示页码与翻页按钮', async () => {
+  const r = await ev(`(function(){
+    const n = window.__novel;
+    return { cls: document.getElementById('novel-layer').className, total: n.totalPages, page: n.pageIndex,
+      pageno: document.querySelector('#novel-layer [data-role="pageno"]').textContent,
+      turnVisible: getComputedStyle(document.querySelector('#novel-layer .n-turn')).display !== 'none' };
+  })()`);
+  return r.cls.indexOf('mode-page') >= 0 && r.total > 1 && r.page === 0
+    && r.pageno === '1 / ' + r.total && r.turnVisible;
+});
+await check('小说左右单页：点击右侧 / 左侧热区翻页', async () => {
+  const r = await ev(`(function(){
+    const n = window.__novel; const el = n.bodyEl; const rect = el.getBoundingClientRect();
+    const fire = (t, x, y) => el.dispatchEvent(new PointerEvent(t, { bubbles: true, clientX: x, clientY: y, pointerType: 'touch', pointerId: 91, isPrimary: true }));
+    const y = rect.top + rect.height / 2;
+    fire('pointerdown', rect.left + rect.width * 0.9, y); fire('pointerup', rect.left + rect.width * 0.9, y);
+    const after = n.pageIndex;
+    fire('pointerdown', rect.left + rect.width * 0.1, y); fire('pointerup', rect.left + rect.width * 0.1, y);
+    return { after, back: n.pageIndex };
+  })()`);
+  return r.after === 1 && r.back === 0;
+});
+await check('小说左右单页：方向键 / 滚轮 / 音量键 / 底栏按钮都能翻页', async () => {
+  const r = await ev(`(function(){
+    const n = window.__novel;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }));
+    const a = n.pageIndex;
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowLeft', bubbles: true }));
+    const b = n.pageIndex;
+    n.bodyEl.dispatchEvent(new WheelEvent('wheel', { deltaY: 120, bubbles: true, cancelable: true }));
+    const c = n.pageIndex;
+    n.volumeNav('down');
+    const d = n.pageIndex;
+    document.querySelector('#novel-layer [data-r="next-page"]').click();
+    const e = n.pageIndex;
+    document.querySelector('#novel-layer [data-r="prev-page"]').click();
+    return { a, b, c, d, e, f: n.pageIndex };
+  })()`);
+  return r.a === 1 && r.b === 0 && r.c === 1 && r.d === 2 && r.e === 3 && r.f === 2;
+});
+await check('小说左右单页：工具栏可切回滚屏并保持模式设置', async () => {
+  const r = await ev(`(function(){
+    const btn = document.querySelector('#novel-layer [data-r="mode"]');
+    btn.click();
+    const after = { mode: window.__novel.mode, saved: window.__novelSettings.novelMode,
+      cls: document.getElementById('novel-layer').className,
+      turnDisplay: getComputedStyle(document.querySelector('#novel-layer .n-turn')).display };
+    document.querySelector('#novel-layer [data-r="mode"]').click();
+    const back = { mode: window.__novel.mode, total: window.__novel.totalPages };
+    window.__novel.close();
+    return { after, back, removed: !document.getElementById('novel-layer') };
+  })()`);
+  return r.after.mode === 'scroll' && r.after.saved === 'scroll' && r.after.cls.indexOf('mode-scroll') >= 0
+    && r.after.turnDisplay === 'none' && r.back.mode === 'page' && r.back.total > 1 && r.removed;
+});
+
 await check('无 JS 运行时异常', async () => errors.filter((e) => e.startsWith('EXC')).length === 0);
 
 console.log('');

@@ -355,6 +355,30 @@ body.reader-open { overflow: hidden; }
 .novel-reader .r-bottom { background: linear-gradient(0deg, rgba(0, 0, 0, .7), rgba(0, 0, 0, 0)); }
 .novel-reader.theme-light .r-bottom { background: linear-gradient(0deg, rgba(255, 255, 255, .9), rgba(255, 255, 255, 0)); }
 
+/* 小说 · 左右单页：正文按视口分栏横向排页，翻页交互（点击两侧 / 横滑 / 滚轮 / 方向键 / 音量键 / 底栏按钮） */
+.novel-reader.mode-page .n-body { overflow: hidden; padding: 0; touch-action: pan-y; -webkit-user-select: none; user-select: none; }
+.novel-reader.mode-page .n-inner {
+  width: 100%;
+  max-width: none;
+  height: 100%;
+  margin: 0 auto;
+  box-sizing: border-box;
+  padding: calc(56px + env(safe-area-inset-top, 0px)) 18px calc(80px + env(safe-area-inset-bottom, 0px));
+  column-width: var(--n-page-w, 100%);
+  column-gap: var(--n-page-gap, 36px);
+  column-fill: auto;
+  overflow: visible;
+  will-change: transform;
+  transform: translate3d(0, 0, 0);
+}
+.novel-reader.mode-page .n-title { break-after: avoid; page-break-after: avoid; }
+.novel-reader.mode-page .n-text p { orphans: 2; widows: 2; }
+.novel-reader.mode-page .r-bottom { gap: 6px; }
+.novel-reader.mode-page .n-turn { padding: 7px 9px; font-size: 15px; line-height: 1; }
+.n-pageno { min-width: 44px; text-align: center; font-size: 12px; color: #ccc; }
+.novel-reader.theme-light .n-pageno { color: #444; }
+.novel-reader.mode-scroll .n-turn, .novel-reader.mode-scroll .n-pageno { display: none; }
+
 /* 外观设置 */
 .theme-modes { display: flex; gap: 8px; flex-wrap: wrap; padding-top: 8px; }
 .theme-modes .seg { padding: 6px 14px; font-size: 13px; }

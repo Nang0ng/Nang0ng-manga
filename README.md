@@ -4,8 +4,9 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[南宫漫画-v1.1.4.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.4/Nang0ng-manga-v1.1.4.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.1.4.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.1.4.apk`）
+- 安装包：[南宫漫画-v1.1.5.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.5/Nang0ng-manga-v1.1.5.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.1.5.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.1.5.apk`）
 - 版本历史：
+  - **v1.1.5**：小说阅读器新增「左右单页」模式 —— 点击屏幕左右两侧翻页，支持左右横滑、方向键、滚轮、音量键与底栏翻页按钮，自动分页并显示页码（设置里可选默认阅读模式，阅读器工具栏也能随时切换）；成人内容过滤加强 —— 补齐「榨乳 / 扶她 / 口交 / 深喉 / 淫」等关键词，拷贝漫画搜索接口不带标签时的标题也能拦截；同步 iOS 共享前端
   - **v1.1.4**：内置来源扩充 —— 漫画新增 漫画狗、风之动漫，小说新增 爱看中文、笔趣阁 (9bqg)、新笔趣阁，动漫新增 天涯 / 如意 / 速播 / 虎牙 / 金鹰 5 个 MacCMS V10 源（全部实测通过，id 不重复）；搜索页新增来源选择（全部来源 / 单个来源），首页搜索与专区搜索共用同一份搜索历史并在两处展示；新增音量键控制 —— 阅读漫画 / 小说时用音量加、减键上下滚动或左右翻页（动漫播放不接管），设置里可总开关、方向模式（跟随阅读模式 / 上下滚动 / 左右翻页）以及漫画 / 小说分别启用；同步 iOS 前端与内置来源 JSON
   - **v1.1.3**：新增「透明玻璃」外观主题 —— 半透明毛玻璃面板 + 背景模糊，可自定义背景图片（自动压缩到最长边 1600px / 约 900KB 内，留空用默认极光渐变，刷新与重启后自动恢复）；黑白单色强调色在玻璃模式下自动取亮色文字；同步 iOS 前端，新增玻璃主题 UI 回归断言
   - **v1.1.2**：修复阅读器底部操作栏（上一话 / 下一话）浮在屏幕中间的问题 —— 底栏改为固定贴底（`.reader-hud` 顶对齐 + `.r-bottom` `margin-top: auto`），同步 iOS 前端，新增「底栏贴底」UI 回归断言
@@ -40,7 +41,7 @@
 | R18 专区 | **默认关闭**，需到「我的 → 设置 → 成人内容 → 显示 R18 专区」打开并确认已满 18 岁；之后专区出现 R18 标签，漫画与小说各自分区、各自分类；R18 内容不会出现在首页与普通分区 |
 | 搜索 | 可按「全部 / 漫画 / 动漫 / 小说」筛选搜索范围：全部为合并搜索所有已启用来源，切到某一类只搜该类来源；未开成人内容时自动过滤成人条目；自动保存搜索历史（最多 20 条，最近优先去重），支持点词重搜、单条删除与一键清空 |
 | 目录预览 | 详情页展示封面、作者、来源、标签、简介，目录可滚动，支持多选章节下载 |
-| 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说滚动阅读（字号 / 深色浅色底 / 跟随外观） |
+| 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说支持**上下滚动 / 左右单页**（点击屏幕两侧、左右横滑、方向键、滚轮、音量键与底栏按钮翻页，字号 / 深色浅色底 / 跟随外观） |
 | 下载 | 队列下载章节（漫画存图片、小说存正文）到 App 内离线库；支持导出 CBZ（漫画）/ TXT（小说）到手机下载目录 |
 | 书架 | 收藏 + 阅读进度，一键继续阅读 |
 | 历史 | 最近 200 条阅读记录（按书去重），可单条删除 / 清空 |
@@ -93,13 +94,13 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/南宫漫画-v1.1.4.apk
+# 产物：dist/南宫漫画-v1.1.5.apk
 # 共存预览版（不同包名，可与正式版同时安装）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -Variant preview
-# 产物：dist/南宫漫画-v1.1.4-preview.apk
+# 产物：dist/南宫漫画-v1.1.5-preview.apk
 ```
 
-共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.1.4-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
+共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.1.5-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
 
 构建脚本做了什么：
 

@@ -475,7 +475,24 @@ export class NovelReader {
     this._token = 0;
     this._scrollTimer = null;
     this._pendingBottom = false;
+    this._pendingLast = false;
     this._onKey = null;
+    this._onWheel = null;
+    this._onResize = null;
+    this._relayoutTimer = null;
+    this._wheelTs = 0;
+    this._busy = false;
+    this.pageIndex = 0;
+    this.totalPages = 1;
+    this._pageW = 0;
+    this._startPage = 0;
+    this._startRatio = 0;
+  }
+
+  /** 小说阅读模式：scroll 上下滚动 / page 左右单页 */
+  get mode() {
+    const s = this.getSettings() || {};
+    return s.novelMode === 'page' ? 'page' : 'scroll';
   }
 
   get fontSize() {
@@ -499,11 +516,15 @@ export class NovelReader {
     }
   }
 
-  open({ book, chapters, startIndex = 0 }) {
+  open({ book, chapters, startIndex = 0, startPage = 0, startRatio = 0 }) {
     if (this.isOpen) this.close(true);
     this.book = book;
     this.chapters = chapters || [];
     this.index = Math.max(0, Math.min(startIndex, Math.max(0, this.chapters.length - 1)));
+    this._startPage = Math.max(0, Number(startPage) || 0);
+    this._startRatio = Math.max(0, Math.min(1, Number(startRatio) || 0));
+    this.pageIndex = 0;
+    this.totalPages = 1;
     this.build();
     document.body.appendChild(this.layer);
     document.documentElement.classList.add('reader-open');
@@ -516,7 +537,13 @@ export class NovelReader {
     if (!this.isOpen) return;
     this.isOpen = false;
     clearTimeout(this._scrollTimer);
+    clearTimeout(this._relayoutTimer);
     if (this._onKey) { window.removeEventListener('keydown', this._onKey); this._onKey = null; }
+    if (this._onResize) {
+      window.removeEventListener('resize', this._onResize);
+      window.removeEventListener('orientationchange', this._onResize);
+      this._onResize = null;
+    }
     if (this.layer) { this.layer.remove(); this.layer = null; }
     document.documentElement.classList.remove('reader-open');
     this.onStateChange();
@@ -526,7 +553,7 @@ export class NovelReader {
   build() {
     const layer = document.createElement('div');
     layer.id = 'novel-layer';
-    layer.className = 'novel-reader theme-' + this.theme;
+    layer.className = 'novel-reader theme-' + this.theme + ' mode-' + this.mode;
     layer.style.setProperty('--novel-font', this.fontSize + 'px');
     layer.innerHTML = `
       <div class="n-body" data-role="body">
@@ -543,10 +570,14 @@ export class NovelReader {
           <div class="r-title grow ellipsis" data-role="htitle"></div>
           <button class="r-btn" data-r="mark" data-role="mark">书签</button>
           <button class="r-btn" data-r="theme">底色</button>
+          <button class="r-btn" data-r="mode" data-role="mode">滚屏</button>
         </div>
         <div class="r-bottom">
           <button class="r-btn" data-r="font-">A-</button>
           <button class="r-btn" data-r="prev-ch">上一章</button>
+          <button class="r-btn n-turn" data-r="prev-page" aria-label="上一页">‹</button>
+          <div class="n-pageno" data-role="pageno"></div>
+          <button class="r-btn n-turn" data-r="next-page" aria-label="下一页">›</button>
           <button class="r-btn" data-r="next-ch">下一章</button>
           <button class="r-btn" data-r="font+">A+</button>
         </div>
@@ -554,63 +585,242 @@ export class NovelReader {
     `;
     this.layer = layer;
     this.bodyEl = layer.querySelector('[data-role="body"]');
+    this.innerEl = layer.querySelector('.n-inner');
     this.textEl = layer.querySelector('[data-role="text"]');
     this.titleEl = layer.querySelector('[data-role="title"]');
     this.htitleEl = layer.querySelector('[data-role="htitle"]');
     this.loadingEl = layer.querySelector('[data-role="loading"]');
     this.hudEl = layer.querySelector('[data-role="hud"]');
     this.markEl = layer.querySelector('[data-role="mark"]');
+    this.pageNoEl = layer.querySelector('[data-role="pageno"]');
 
     layer.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-r]');
-      if (!btn) {
-        if (e.target === this.bodyEl || e.target === this.textEl || (e.target.closest && e.target.closest('.n-inner'))) {
-          this.hudEl.classList.toggle('hidden');
-        }
-        return;
-      }
+      if (!btn) return;
       const act = btn.getAttribute('data-r');
       if (act === 'close') this.close();
+      else if (act === 'mode') this.toggleMode();
       else if (act === 'prev-ch') this.goChapter(this.index - 1);
       else if (act === 'next-ch') this.goChapter(this.index + 1);
-      else if (act === 'font+') { this.saveSettings({ novelFont: Math.min(40, this.fontSize + 2) }); layer.style.setProperty('--novel-font', this.fontSize + 'px'); }
-      else if (act === 'font-') { this.saveSettings({ novelFont: Math.max(12, this.fontSize - 2) }); layer.style.setProperty('--novel-font', this.fontSize + 'px'); }
+      else if (act === 'prev-page') this.turn(-1);
+      else if (act === 'next-page') this.turn(1);
+      else if (act === 'font+') this.setFontSize(2);
+      else if (act === 'font-') this.setFontSize(-2);
       else if (act === 'theme') {
         const next = this.theme === 'dark' ? 'light' : 'dark';
         this.saveSettings({ novelTheme: next });
-        layer.className = 'novel-reader theme-' + next;
+        layer.className = 'novel-reader theme-' + next + ' mode-' + this.mode;
       } else if (act === 'mark') {
         const ch = this.chapters[this.index];
-        if (ch && this.onMark) this.onMark(this.book, ch, this.index, this.scrollRatio());
+        if (ch && this.onMark) this.onMark(this.book, ch, this.index, this.readingRatio());
         this.refreshChrome();
       }
     });
 
+    // 点击热区 / 触屏横滑翻页（左右单页）；上下滚动模式点击只切换工具栏
+    let down = null;
+    this.bodyEl.addEventListener('pointerdown', (e) => {
+      if (e.target && e.target.closest && e.target.closest('[data-r]')) { down = null; return; }
+      down = { x: e.clientX, y: e.clientY, t: Date.now(), type: e.pointerType || '' };
+    });
+    const endPointer = (e) => {
+      if (!down) return;
+      const dx = e.clientX - down.x;
+      const dy = e.clientY - down.y;
+      const dt = Date.now() - down.t;
+      const type = down.type;
+      down = null;
+      if (e.target && e.target.closest && e.target.closest('[data-r]')) return;
+      if (this.mode === 'page') {
+        // 横滑：左滑下一页，右滑上一页
+        if (Math.abs(dx) > 40 && Math.abs(dx) > Math.abs(dy) * 1.2) {
+          this.turn(dx < 0 ? 1 : -1);
+          return;
+        }
+        if (Math.abs(dx) > 30 || Math.abs(dy) > 30 || dt > 650) return;
+        const w = this.bodyEl.clientWidth || 1;
+        if (e.clientX < w / 3) this.turn(-1);
+        else if (e.clientX > (w * 2) / 3) this.turn(1);
+        else this.toggleHud();
+      } else {
+        if (Math.abs(dx) > 30 || Math.abs(dy) > 30 || dt > 500) return;
+        this.toggleHud();
+      }
+    };
+    this.bodyEl.addEventListener('pointerup', endPointer);
+    this.bodyEl.addEventListener('pointercancel', () => { down = null; });
+
+    // 左右单页：滚轮/触控板也能翻页（节流，避免惯性一次翻多页）
+    this._onWheel = (e) => {
+      if (!this.isOpen || this.mode !== 'page') return;
+      if (e.target && e.target.closest && e.target.closest('[data-r]')) return;
+      const d = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY;
+      if (!d) return;
+      e.preventDefault();
+      const now = Date.now();
+      if (now - this._wheelTs < 240) return;
+      this._wheelTs = now;
+      this.turn(d > 0 ? 1 : -1);
+    };
+    this.bodyEl.addEventListener('wheel', this._onWheel, { passive: false });
+
     this.bodyEl.addEventListener('scroll', () => {
+      if (this.mode === 'page') return;
       clearTimeout(this._scrollTimer);
       this._scrollTimer = setTimeout(() => this.reportProgress(), 120);
     }, { passive: true });
 
     this._onKey = (e) => {
       if (!this.isOpen) return;
-      if (e.key === 'Escape') this.close();
-      else if (e.key === 'AudioVolumeUp') { e.preventDefault(); this.volumeNav('up'); }
-      else if (e.key === 'AudioVolumeDown') { e.preventDefault(); this.volumeNav('down'); }
+      const tag = (e.target && e.target.tagName) || '';
+      if (tag === 'INPUT' || tag === 'TEXTAREA') return;
+      if (e.key === 'Escape') { this.close(); return; }
+      if (e.key === 'AudioVolumeUp') { e.preventDefault(); this.volumeNav('up'); return; }
+      if (e.key === 'AudioVolumeDown') { e.preventDefault(); this.volumeNav('down'); return; }
+      if (this.mode !== 'page') return;
+      if (e.key === 'ArrowRight' || e.key === 'ArrowDown' || e.key === 'PageDown' || e.key === ' ' || e.key === 'Spacebar') {
+        e.preventDefault();
+        this.turn(1);
+      } else if (e.key === 'ArrowLeft' || e.key === 'ArrowUp' || e.key === 'PageUp') {
+        e.preventDefault();
+        this.turn(-1);
+      }
     };
     window.addEventListener('keydown', this._onKey);
+
+    this._onResize = () => {
+      if (!this.isOpen) return;
+      clearTimeout(this._relayoutTimer);
+      this._relayoutTimer = setTimeout(() => this.relayout({ preserve: true }), 120);
+    };
+    window.addEventListener('resize', this._onResize);
+    window.addEventListener('orientationchange', this._onResize);
 
     this.refreshChrome();
   }
 
-  /** 音量键：上下滚动一屏；翻页模式滚到章首/章尾时自动换章 */
+  setFontSize(delta) {
+    const next = Math.max(12, Math.min(40, this.fontSize + delta));
+    this.saveSettings({ novelFont: next });
+    if (this.layer) this.layer.style.setProperty('--novel-font', next + 'px');
+    if (this.mode === 'page') this.relayout({ preserve: true });
+  }
+
+  toggleHud() {
+    if (this.hudEl) this.hudEl.classList.toggle('hidden');
+  }
+
+  /** 当前阅读位置比例 0~1（滚动模式按滚动条，单页模式按页序） */
+  readingRatio() {
+    if (!this.bodyEl) return 0;
+    if (this.mode === 'page') return this.totalPages > 1 ? this.pageIndex / (this.totalPages - 1) : 0;
+    return this.scrollRatio();
+  }
+
+  /**
+   * 左右单页排版：把正文按当前视口高度分栏，横向排列成一页页；用 translate3d 翻页。
+   * 视口尺寸、字号变化后重新分页，默认保持原来的阅读位置比例。
+   */
+  relayout({ preserve = true, ratio = null, page = null } = {}) {
+    if (!this.isOpen || !this.bodyEl || !this.innerEl) return;
+    if (this.mode !== 'page') {
+      this.totalPages = 1;
+      this.pageIndex = 0;
+      this._pageW = 0;
+      this.innerEl.style.width = '';
+      this.innerEl.style.height = '';
+      this.innerEl.style.transform = '';
+      this.innerEl.style.transition = '';
+      this.bodyEl.style.removeProperty('--n-page-w');
+      this.bodyEl.style.removeProperty('--n-page-gap');
+      this.refreshChrome();
+      return;
+    }
+    const prevRatio = preserve ? this.readingRatio() : null;
+    const W = this.bodyEl.clientWidth || 1;
+    const H = this.bodyEl.clientHeight || 1;
+    const PW = Math.max(200, Math.min(760, W));
+    this._pageW = PW;
+    this.innerEl.style.width = PW + 'px';
+    this.innerEl.style.height = H + 'px';
+    const cs = window.getComputedStyle(this.innerEl);
+    const padL = parseFloat(cs.paddingLeft) || 0;
+    const padR = parseFloat(cs.paddingRight) || 0;
+    const colW = Math.max(120, PW - padL - padR);
+    this.bodyEl.style.setProperty('--n-page-w', colW + 'px');
+    this.bodyEl.style.setProperty('--n-page-gap', (padL + padR) + 'px');
+    // 读取实际分栏宽度（强制浏览器完成分栏排版）；scrollWidth 不含容器右内边距，补上才是整页宽度
+    const sw = this.innerEl.scrollWidth || PW;
+    this.totalPages = Math.max(1, Math.round((sw + padR) / PW));
+    let target = this.pageIndex;
+    if (page !== null && page !== undefined) target = Number(page) || 0;
+    else if (ratio !== null && ratio !== undefined) target = Math.round((Number(ratio) || 0) * (this.totalPages - 1));
+    else if (prevRatio !== null) target = Math.round(prevRatio * (this.totalPages - 1));
+    this.showPage(target, false);
+  }
+
+  showPage(i, smooth = true) {
+    if (!this.bodyEl || !this.innerEl || this.mode !== 'page') return;
+    const idx = Math.max(0, Math.min(Number(i) || 0, Math.max(0, this.totalPages - 1)));
+    this.pageIndex = idx;
+    const stride = this._pageW || this.bodyEl.clientWidth || 1;
+    this.innerEl.style.transition = smooth ? 'transform .22s ease-out' : 'none';
+    this.innerEl.style.transform = 'translate3d(' + (-idx * stride) + 'px, 0, 0)';
+    this.refreshChrome();
+    this.reportProgress();
+  }
+
+  turn(delta) {
+    if (!this.isOpen || !this.bodyEl || this._busy) return;
+    if (this.mode !== 'page') {
+      const h = Math.max(120, this.bodyEl.clientHeight * 0.88);
+      this.bodyEl.scrollBy({ top: delta * h, behavior: 'smooth' });
+      return;
+    }
+    const next = this.pageIndex + delta;
+    if (next < 0) {
+      if (this.index > 0) { this._pendingLast = true; this.goChapter(this.index - 1); }
+      else this.onToast('已经是第一章');
+    } else if (next >= this.totalPages) {
+      if (this.index < this.chapters.length - 1) this.goChapter(this.index + 1);
+      else this.onToast('已经是最后一章');
+    } else {
+      this.showPage(next, true);
+    }
+  }
+
+  toggleMode() {
+    if (!this.isOpen || !this.bodyEl) return;
+    const prevMode = this.mode;
+    const ratio = this.readingRatio();
+    const next = prevMode === 'page' ? 'scroll' : 'page';
+    this.saveSettings({ novelMode: next });
+    this.layer.className = 'novel-reader theme-' + this.theme + ' mode-' + next;
+    if (next === 'page') {
+      this.relayout({ preserve: false, ratio });
+    } else {
+      this.relayout({ preserve: false });
+      const max = Math.max(0, this.bodyEl.scrollHeight - this.bodyEl.clientHeight);
+      this.bodyEl.scrollTop = Math.round(ratio * max);
+      this.refreshChrome();
+      this.reportProgress();
+    }
+  }
+
+  /** 音量键：滚动模式上下滚动一屏（按设置可整屏翻页）；左右单页模式固定翻页，章首/章尾自动换章 */
   volumeNav(dir) {
     if (!this.isOpen || !this.bodyEl) return;
     const delta = dir === 'up' ? -1 : 1;
     const s = this.getSettings() || {};
-    const mode = s.volumeKeyMode === 'page' ? 'page' : 'scroll';
-    const el = this.bodyEl;
-    const h = Math.max(120, el.clientHeight * 0.88);
+    const pref = s.volumeKeyMode;
+    let mode = (pref === 'scroll' || pref === 'page') ? pref : (this.mode === 'page' ? 'page' : 'scroll');
+    if (this.mode === 'page') mode = 'page';
     if (mode === 'page') {
+      if (this.mode === 'page') {
+        this.turn(delta);
+        return;
+      }
+      const el = this.bodyEl;
       const max = el.scrollHeight - el.clientHeight;
       if (delta > 0 && el.scrollTop >= max - 4) {
         if (this.index < this.chapters.length - 1) this.goChapter(this.index + 1);
@@ -623,7 +833,8 @@ export class NovelReader {
         return;
       }
     }
-    el.scrollBy({ top: delta * h, behavior: 'smooth' });
+    const h = Math.max(120, this.bodyEl.clientHeight * 0.88);
+    this.bodyEl.scrollBy({ top: delta * h, behavior: 'smooth' });
   }
 
   scrollRatio() {
@@ -640,9 +851,18 @@ export class NovelReader {
       return;
     }
     const jumpBottom = !!this._pendingBottom;
+    const jumpLast = !!this._pendingLast;
     this._pendingBottom = false;
+    this._pendingLast = false;
+    const startPage = this._startPage || 0;
+    const startRatio = this._startRatio || 0;
+    this._startPage = 0;
+    this._startRatio = 0;
     const token = ++this._token;
     this.index = i;
+    this._busy = true;
+    this.pageIndex = 0;
+    this.totalPages = 1;
     this.loadingEl.style.display = 'flex';
     this.loadingEl.innerHTML = '<span class="spin"></span> 加载中…';
     this.textEl.innerHTML = '';
@@ -660,10 +880,32 @@ export class NovelReader {
         .split(/\n+/)
         .map((p) => '<p>' + escapeHtml(p.trim()) + '</p>')
         .join('');
-      this.bodyEl.scrollTop = jumpBottom ? this.bodyEl.scrollHeight : 0;
+      if (this.mode === 'page') {
+        this.relayout({ preserve: false });
+        let target = startPage;
+        if (jumpLast) target = this.totalPages - 1;
+        else if (startRatio > 0 && !(startPage > 0)) target = Math.round(startRatio * (this.totalPages - 1));
+        this.showPage(target, false);
+      } else {
+        this.totalPages = 1;
+        this.pageIndex = 0;
+        this.innerEl.style.width = '';
+        this.innerEl.style.height = '';
+        this.innerEl.style.transform = '';
+        this.innerEl.style.transition = '';
+        this.bodyEl.style.removeProperty('--n-page-w');
+        this.bodyEl.style.removeProperty('--n-page-gap');
+        this.bodyEl.scrollTop = 0;
+        if (jumpBottom) this.bodyEl.scrollTop = this.bodyEl.scrollHeight;
+        else if (startRatio > 0) {
+          const max = Math.max(0, this.bodyEl.scrollHeight - this.bodyEl.clientHeight);
+          this.bodyEl.scrollTop = Math.round(startRatio * max);
+        }
+        this.refreshChrome();
+        this.reportProgress();
+      }
       this.loadingEl.style.display = 'none';
-      this.refreshChrome();
-      this.reportProgress();
+      this._busy = false;
       // 预取下一章正文，点「下一章」不再等网络
       if (this.prefetchChapter) {
         const next = this.chapters[i + 1];
@@ -673,6 +915,7 @@ export class NovelReader {
       }
     } catch (e) {
       if (token !== this._token) return;
+      this._busy = false;
       this.loadingEl.innerHTML = '加载失败：' + escapeHtml((e && e.message) || String(e))
         + '<br><button class="r-btn" data-r="close">返回</button>';
     }
@@ -682,10 +925,17 @@ export class NovelReader {
     if (!this.layer) return;
     const ch = this.chapters[this.index];
     this.htitleEl.textContent = ch ? (ch.title || '') : '';
+    const modeBtn = this.layer.querySelector('[data-role="mode"]');
+    if (modeBtn) modeBtn.textContent = this.mode === 'page' ? '单页' : '滚屏';
+    if (this.pageNoEl) this.pageNoEl.textContent = this.mode === 'page' ? (this.pageIndex + 1) + ' / ' + this.totalPages : '';
     const prev = this.layer.querySelector('[data-r="prev-ch"]');
     const next = this.layer.querySelector('[data-r="next-ch"]');
     if (prev) prev.disabled = this.index <= 0;
     if (next) next.disabled = this.index >= this.chapters.length - 1;
+    const prevPage = this.layer.querySelector('[data-r="prev-page"]');
+    const nextPage = this.layer.querySelector('[data-r="next-page"]');
+    if (prevPage) prevPage.disabled = this.mode === 'page' && this.pageIndex <= 0 && this.index <= 0;
+    if (nextPage) nextPage.disabled = this.mode === 'page' && this.pageIndex >= this.totalPages - 1 && this.index >= this.chapters.length - 1;
     if (this.markEl) {
       const marked = ch ? this.isMarked(this.book, ch, this.scrollRatio()) : false;
       this.markEl.textContent = marked ? '已书签' : '书签';
@@ -696,13 +946,14 @@ export class NovelReader {
   reportProgress() {
     const ch = this.chapters[this.index];
     if (!ch) return;
+    const pageMode = this.mode === 'page';
     this.onProgress({
       manga: this.book,
       chapter: ch,
       chapterIndex: this.index,
-      pageIndex: 0,
-      ratio: this.scrollRatio(),
-      total: this.chapters.length,
+      pageIndex: pageMode ? this.pageIndex : 0,
+      total: pageMode ? this.totalPages : 0,
+      ratio: pageMode ? (this.totalPages > 1 ? this.pageIndex / (this.totalPages - 1) : 0) : this.scrollRatio(),
       chapterTotal: this.chapters.length,
     });
   }

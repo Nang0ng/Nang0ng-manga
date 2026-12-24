@@ -94,6 +94,14 @@ test('成人内容自动分类', () => {
   assert.equal(isNsfwLabel('两性课堂'), true, '两性课堂分类应识别');
   assert.equal(isNsfwLabel('有声动漫'), false, '有声动漫不是成人分类');
   assert.equal(isNsfwLabel('校园'), false, '校园不是成人分类');
+  // 拷贝漫画搜索接口不带标签：靠标题也要兜住常见的榨乳 / 扶她 / 口交类条目
+  assert.equal(classifyNsfw({ title: '乳榨', tags: [], description: '' }), true, '乳榨应识别');
+  assert.equal(classifyNsfw({ title: '榨乳獵人的異世界榨乳紀', tags: [], description: '' }), true, '榨乳应识别');
+  assert.equal(classifyNsfw({ title: '扶她榨乳挑战', tags: [], description: '' }), true, '扶她应识别');
+  assert.equal(classifyNsfw({ title: '口榨舰16型的深喉口交训练', tags: [], description: '' }), true, '口交/深喉应识别');
+  assert.equal(classifyNsfw({ title: '海贼淫传', tags: [], description: '' }), true, '淫字标题应识别');
+  assert.equal(classifyNsfw({ title: '不是怎么老被榨啊', tags: [], description: '' }), true, '被榨应识别');
+  assert.equal(classifyNsfw({ title: '海贼王', tags: [], description: '' }), false, '普通海贼王不误判');
   assert.ok(NSFW_KEYWORDS.length > 10);
 });
 

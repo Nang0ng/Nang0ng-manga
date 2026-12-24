@@ -21,13 +21,14 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.4';
+const VERSION = '1.1.5';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
   brightness: 1,
   novelFont: 18,
   novelTheme: 'auto',
+  novelMode: 'scroll',    // scroll 上下滚动 / page 左右单页
   volumeKeys: true,       // 音量键控制（只对漫画 / 小说阅读器生效）
   volumeKeyMode: 'follow',// follow 跟随阅读模式 / scroll 上下滚动 / page 左右翻页
   volumeKeyManga: true,   // 漫画阅读器单独启用
@@ -1118,7 +1119,7 @@ const animePlayer = new AnimePlayer({
   saveSettings: (patch) => { Object.assign(settings, patch); saveSettings(); },
 });
 
-function openReading(book, chapters, startIndex = 0, startPage = 0) {
+function openReading(book, chapters, startIndex = 0, startPage = 0, startRatio = 0) {
   if (adultBlocked(book)) {
     toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
     return;
@@ -1133,7 +1134,7 @@ function openReading(book, chapters, startIndex = 0, startPage = 0) {
     return;
   }
   if ((book.kind || 'manga') === 'novel') {
-    novelReader.open({ book, chapters, startIndex });
+    novelReader.open({ book, chapters, startIndex, startPage, startRatio });
   } else {
     mangaReader.open({ manga: book, chapters, startIndex, startPage });
   }
@@ -1160,7 +1161,7 @@ async function resumeEntry(entry, pageOverride) {
   }
   idx = Math.max(0, Math.min(idx, chapters.length - 1));
   const page = pageOverride !== undefined ? pageOverride : (entry.pageIndex || 0);
-  openReading(entry.book, chapters, idx, page);
+  openReading(entry.book, chapters, idx, page, entry.ratio || 0);
 }
 
 /* ========================================================================== */
@@ -2542,6 +2543,11 @@ function viewSettings() {
     + '<div class="block"><div class="block-title">阅读</div>'
     + '<div class="set-row"><div><b>漫画默认阅读模式</b><small>阅读器里也能随时切换</small></div>'
     + '<select class="sel" data-set="readerMode">' + readerModes.map(([v, t]) => '<option value="' + v + '"' + (settings.readerMode === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>'
+    + '<div class="set-row"><div><b>小说默认阅读模式</b><small>左右单页：点击屏幕左侧/右侧翻页，也支持左右滑动、方向键、滚轮、音量键与底栏翻页按钮；阅读器里也能随时切换</small></div>'
+    + '<select class="sel" data-set="novelMode">'
+    + '<option value="scroll"' + (settings.novelMode !== 'page' ? ' selected' : '') + '>上下滚动（默认）</option>'
+    + '<option value="page"' + (settings.novelMode === 'page' ? ' selected' : '') + '>左右单页</option>'
+    + '</select></div>'
     + '<div class="set-row"><div><b>音量键控制</b><small>阅读漫画 / 小说时用音量加、减键滚动或翻页；动漫播放不接管音量键</small></div>'
     + '<input class="chk" type="checkbox" data-set="volumeKeys"' + (settings.volumeKeys !== false ? ' checked' : '') + '></div>'
     + '<div class="set-row"><div><b>音量键方向</b><small>跟随阅读模式：滚屏上下滚动、单页左右翻页；也可固定为上下滚动或左右翻页</small></div>'
@@ -3077,7 +3083,7 @@ async function handleAction(act, el) {
       if (prog) {
         let idx = d.chapters.findIndex((c) => c.id === prog.chapterId);
         if (idx < 0) idx = Math.max(0, Math.min(prog.chapterIndex || 0, d.chapters.length - 1));
-        openReading(d.book, d.chapters, idx, prog.pageIndex || 0);
+        openReading(d.book, d.chapters, idx, prog.pageIndex || 0, prog.ratio || 0);
       } else {
         openReading(d.book, d.chapters, 0, 0);
       }
