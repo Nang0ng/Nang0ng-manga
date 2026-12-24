@@ -38,8 +38,8 @@ $keystoreDir = Join-Path $proj 'keystore'
 $keystore = Join-Path $keystoreDir 'nangong.keystore'
 $ksPass = 'nangong123'
 $ksAlias = 'nangong'
-$baseVersion = '1.1.2'
-$baseCode = 14
+$baseVersion = '1.1.3'
+$baseCode = 15
 
 # 用码点拼中文，避免 Windows PowerShell 5.1 按 ANSI 解析无 BOM 脚本时把字面量读乱
 $cnName = -join ([char[]](0x5357, 0x5BAB, 0x6F2B, 0x753B))

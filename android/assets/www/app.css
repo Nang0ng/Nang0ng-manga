@@ -30,6 +30,11 @@
   --switch-knob: #8a8aa0;
   --nsfw-ink: #ff9db8;
   --nsfw-border: rgba(255, 92, 138, .5);
+  --glass-default-bg:
+    radial-gradient(1100px 760px at 10% 6%, rgba(111, 76, 255, .62), transparent 60%),
+    radial-gradient(900px 700px at 92% 14%, rgba(34, 211, 238, .42), transparent 62%),
+    radial-gradient(1000px 900px at 56% 100%, rgba(255, 92, 138, .38), transparent 62%),
+    linear-gradient(160deg, #0b1020, #111827 48%, #0b1220);
 }
 /* 浅色（白）主题：由 <html data-theme="light"> 切换 */
 html[data-theme="light"] {
@@ -56,9 +61,43 @@ html[data-theme="light"] {
   --nsfw-ink: #b3244a;
   --nsfw-border: rgba(179, 36, 74, .4);
 }
+/* 透明玻璃主题：由 <html data-theme="glass"> 切换，背景层使用自定义图片或默认极光渐变 */
+html[data-theme="glass"] {
+  color-scheme: dark;
+  --bg: rgba(255, 255, 255, .06);
+  --bg2: rgba(255, 255, 255, .10);
+  --card: rgba(255, 255, 255, .12);
+  --line: rgba(255, 255, 255, .18);
+  --text: #f7f8fc;
+  --text-2: rgba(247, 248, 252, .88);
+  --muted: rgba(247, 248, 252, .74);
+  --ok: #6ee7a0;
+  --err: #ff8a9b;
+  --err-border: rgba(255, 138, 155, .45);
+  --cover-bg: rgba(255, 255, 255, .10);
+  --cover-bg2: rgba(255, 255, 255, .12);
+  --tabbar-bg: rgba(14, 18, 30, .64);
+  --sheet-bg: rgba(20, 25, 40, .80);
+  --toast-bg: rgba(18, 23, 38, .86);
+  --toast-shadow: 0 12px 32px rgba(0, 0, 0, .30);
+  --profile-a: rgba(124, 92, 255, .30);
+  --profile-b: rgba(34, 211, 238, .18);
+  --switch-off: rgba(255, 255, 255, .14);
+  --switch-knob: rgba(255, 255, 255, .66);
+  --nsfw-ink: #ffb3c6;
+  --nsfw-border: rgba(255, 150, 180, .55);
+  background-color: #0b1020;
+}
 * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
 html, body { margin: 0; padding: 0; height: 100%; background: var(--bg); color: var(--text); }
+html[data-theme="glass"] body { background: transparent; }
 body { font-family: -apple-system, BlinkMacSystemFont, "HarmonyOS Sans SC", "Noto Sans SC", "PingFang SC", "Microsoft YaHei", sans-serif; font-size: 15px; line-height: 1.45; overscroll-behavior: none; }
+
+/* 玻璃主题背景层：图片由 JS 写入 --theme-bg-custom，没有设置时使用默认极光 */
+.theme-bg { position: fixed; inset: 0; z-index: 0; display: none; pointer-events: none; background-color: #0b1020; background-image: var(--theme-bg-custom, var(--glass-default-bg)); background-position: center; background-size: cover; background-repeat: no-repeat; }
+.theme-bg::after { content: ""; position: absolute; inset: 0; background: linear-gradient(180deg, rgba(6, 10, 20, .52) 0%, rgba(6, 10, 20, .46) 45%, rgba(6, 10, 20, .68) 100%); }
+html[data-theme="glass"] .theme-bg { display: block; }
+html[data-theme="glass"] .app { position: relative; z-index: 1; }
 button { font-family: inherit; cursor: pointer; }
 input, textarea, select { font-family: inherit; }
 body.reader-open { overflow: hidden; }
@@ -327,6 +366,8 @@ body.reader-open { overflow: hidden; }
 .theme-custom-row { display: flex; align-items: center; gap: 8px; padding-top: 10px; }
 .theme-color-input { width: 46px; height: 34px; padding: 0; border: 1px solid var(--line); border-radius: 8px; background: var(--bg2); flex: 0 0 auto; }
 .theme-custom-row .inp { flex: 1; min-width: 0; }
+.theme-bg-pick-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; padding-top: 8px; }
+.theme-bg-preview { width: 96px; height: 60px; flex: 0 0 auto; border-radius: 10px; border: 1px solid var(--line); background-color: #0b1020; background-image: var(--theme-bg-custom, var(--glass-default-bg)); background-position: center; background-size: cover; background-repeat: no-repeat; overflow: hidden; }
 
 /* 安全区 */
 .topbar { padding-top: calc(14px + env(safe-area-inset-top, 0px)); }
@@ -409,3 +450,54 @@ body.reader-open { overflow: hidden; }
 .logo-preview { width: 56px; height: 56px; border-radius: 14px; overflow: hidden; background: var(--bg2); border: 1px solid var(--line); display: flex; align-items: center; justify-content: center; flex: 0 0 auto; }
 .logo-preview img { width: 100%; height: 100%; object-fit: cover; display: block; }
 .chk { width: 22px; height: 22px; accent-color: var(--accent); flex: 0 0 auto; }
+
+/* ===== 透明玻璃材质：半透明面板 + 背景模糊 + 高光描边 ===== */
+html[data-theme="glass"] .searchbar,
+html[data-theme="glass"] .search-input,
+html[data-theme="glass"] .sh-item,
+html[data-theme="glass"] .seg,
+html[data-theme="glass"] .btn,
+html[data-theme="glass"] .chip,
+html[data-theme="glass"] .shelf-item,
+html[data-theme="glass"] .row,
+html[data-theme="glass"] .menu-item,
+html[data-theme="glass"] .ch-row,
+html[data-theme="glass"] .ch-box,
+html[data-theme="glass"] .ch-dl,
+html[data-theme="glass"] .task,
+html[data-theme="glass"] .src-item,
+html[data-theme="glass"] .sel,
+html[data-theme="glass"] .num,
+html[data-theme="glass"] .inp,
+html[data-theme="glass"] .ta,
+html[data-theme="glass"] .health-item,
+html[data-theme="glass"] .profile,
+html[data-theme="glass"] .sheet,
+html[data-theme="glass"] .toast,
+html[data-theme="glass"] .logo-preview,
+html[data-theme="glass"] .theme-color-input {
+  -webkit-backdrop-filter: blur(18px) saturate(150%);
+  backdrop-filter: blur(18px) saturate(150%);
+  box-shadow: inset 0 1px 0 rgba(255, 255, 255, .14), 0 8px 24px rgba(0, 0, 0, .10);
+}
+html[data-theme="glass"] .search-input,
+html[data-theme="glass"] .inp,
+html[data-theme="glass"] .ta,
+html[data-theme="glass"] .sel,
+html[data-theme="glass"] .num {
+  background: rgba(10, 14, 26, .38);
+}
+html[data-theme="glass"] .sel option { background: #1a2033; color: #f7f8fc; }
+html[data-theme="glass"] .btn.on { background: rgba(var(--accent-rgb), .20); border-color: var(--accent); color: var(--accent-ink); }
+html[data-theme="glass"] .tabbar {
+  background: var(--tabbar-bg);
+  border-top-color: var(--line);
+  -webkit-backdrop-filter: blur(24px) saturate(160%);
+  backdrop-filter: blur(24px) saturate(160%);
+  box-shadow: 0 -8px 28px rgba(0, 0, 0, .18);
+}
+html[data-theme="glass"] .sheet-mask { background: rgba(4, 7, 14, .42); -webkit-backdrop-filter: blur(4px); backdrop-filter: blur(4px); }
+html[data-theme="glass"] .sheet { border-top: 1px solid var(--line); box-shadow: 0 -16px 48px rgba(0, 0, 0, .28); }
+html[data-theme="glass"] .swatch.on i { box-shadow: 0 0 0 2px rgba(11, 16, 32, .85), 0 0 0 4px var(--text); }
+html[data-theme="glass"] .anime-panel { background: rgba(18, 23, 38, .82); border-top-color: var(--line); -webkit-backdrop-filter: blur(24px) saturate(160%); backdrop-filter: blur(24px) saturate(160%); }
+html[data-theme="glass"] .ap-item { background: rgba(255, 255, 255, .10); border-color: var(--line); color: var(--text); }

@@ -21,7 +21,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.2';
+const VERSION = '1.1.3';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -31,9 +31,10 @@ const DEFAULT_SETTINGS = {
   showR18: false,
   concurrency: 3,
   storeUrl: '',
-  themeMode: 'dark',      // dark 黑 / light 白 / auto 跟随系统
+  themeMode: 'dark',      // dark 黑 / light 白 / glass 透明玻璃 / auto 跟随系统
   themeAccent: 'mono',    // mono 黑白 / violet 原版 / blue / green / orange / custom
   themeCustom: '#7c5cff',
+  themeBackground: '',    // 透明玻璃主题的背景图片（dataURL，留空用默认极光）
   customLogo: '',         // 自定义软件图片（dataURL）
   customName: '',         // 自定义软件名称，留空用 APP_NAME
   playbackRate: 1,        // 播放倍速
@@ -44,7 +45,7 @@ const DEFAULT_SETTINGS = {
 
 const storage = {
   get(k) { try { return localStorage.getItem(k); } catch (e) { return null; } },
-  set(k, v) { try { localStorage.setItem(k, v); } catch (e) { /* ignore */ } },
+  set(k, v) { try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
 };
 
 function loadJSON(key, fallback) {
@@ -71,7 +72,7 @@ if (!Array.isArray(marks)) marks = [];
 if (!Array.isArray(searchHistory)) searchHistory = [];
 searchHistory = searchHistory.filter((x) => typeof x === 'string' && x.trim()).map((x) => x.trim());
 
-function saveSettings() { storage.set(SETTINGS_KEY, JSON.stringify(settings)); }
+function saveSettings() { return storage.set(SETTINGS_KEY, JSON.stringify(settings)); }
 function saveShelf() { storage.set(SHELF_KEY, JSON.stringify(shelf)); }
 function saveHistory() { storage.set(HISTORY_KEY, JSON.stringify(history)); }
 function saveMarks() { storage.set(MARKS_KEY, JSON.stringify(marks)); }
@@ -112,7 +113,7 @@ const THEME_PRESETS = [
 
 function resolveThemeMode() {
   const m = settings.themeMode;
-  if (m === 'light' || m === 'dark') return m;
+  if (m === 'light' || m === 'dark' || m === 'glass') return m;
   try {
     return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
   } catch (e) {
@@ -157,7 +158,7 @@ function normalizeThemeHex(text) {
 function resolveThemeAccent(mode) {
   const key = settings.themeAccent || 'mono';
   if (key === 'mono') {
-    return mode === 'dark' ? { a: '#e6e6e6', b: '#e6e6e6' } : { a: '#1c1c20', b: '#1c1c20' };
+    return mode === 'light' ? { a: '#1c1c20', b: '#1c1c20' } : { a: '#e6e6e6', b: '#e6e6e6' };
   }
   if (key === 'custom') {
     const c = normalizeThemeHex(settings.themeCustom) || '#7c5cff';
@@ -169,9 +170,9 @@ function resolveThemeAccent(mode) {
 
 function themeSwatchStyle(key, mode) {
   if (key === 'mono') {
-    return mode === 'dark'
-      ? 'linear-gradient(135deg, #f2f2f2, #1a1a1e)'
-      : 'linear-gradient(135deg, #ffffff, #1c1c20)';
+    return mode === 'light'
+      ? 'linear-gradient(135deg, #ffffff, #1c1c20)'
+      : 'linear-gradient(135deg, #f2f2f2, #1a1a1e)';
   }
   if (key === 'custom') {
     return 'conic-gradient(from 0deg, #ff5c5c, #ffb15c, #f7f36a, #6ee7a0, #5cc8ff, #7c5cff, #ff5c8a, #ff5c5c)';
@@ -180,24 +181,38 @@ function themeSwatchStyle(key, mode) {
   return 'linear-gradient(135deg, ' + p.a + ', ' + p.b + ')';
 }
 
+/** 校验玻璃背景图 dataURL，避免把任意 CSS/脚本带进样式变量 */
+function normalizeThemeBackground(dataUrl) {
+  const s = String(dataUrl || '').trim();
+  if (!s || s.length > 1400 * 1024) return '';
+  return /^data:image\/(?:png|jpe?g|webp|gif);base64,[A-Za-z0-9+/=]+$/i.test(s) ? s : '';
+}
+
+function applyThemeBackground() {
+  const s = document.documentElement.style;
+  const bg = normalizeThemeBackground(settings.themeBackground);
+  if (bg) s.setProperty('--theme-bg-custom', 'url("' + bg + '")');
+  else s.removeProperty('--theme-bg-custom');
+}
+
 function applyTheme() {
   const mode = resolveThemeMode();
   const root = document.documentElement;
   root.setAttribute('data-theme', mode);
-  try { root.style.colorScheme = mode; } catch (e) { /* ignore */ }
+  try { root.style.colorScheme = mode === 'light' ? 'light' : 'dark'; } catch (e) { /* ignore */ }
   const acc = resolveThemeAccent(mode);
   const ra = parseHexColor(acc.a) || [124, 92, 255];
   const rb = parseHexColor(acc.b) || ra;
-  const bgLum = lumOf(mode === 'dark' ? [14, 14, 18] : [245, 245, 247]);
+  const bgLum = lumOf(mode === 'light' ? [245, 245, 247] : mode === 'glass' ? [11, 16, 32] : [14, 14, 18]);
   // 强调色作为文字颜色：和背景对比不够时自动加亮 / 压暗
   let ink = ra;
   for (let i = 0; i <= 10 && contrastOf(lumOf(ink), bgLum) < 4.5; i++) {
-    ink = mixHex(ra, mode === 'dark' ? [255, 255, 255] : [0, 0, 0], Math.min(1, (i + 1) * 0.12));
+    ink = mixHex(ra, mode === 'light' ? [0, 0, 0] : [255, 255, 255], Math.min(1, (i + 1) * 0.12));
   }
   // 强调色上的文字（按钮 / 选中态）：按渐变两端的平均亮度挑黑字或白字
   const avgLum = (lumOf(ra) + lumOf(rb)) / 2;
   const onAccent = avgLum > 0.38 ? '#111114' : '#ffffff';
-  const soft = mode === 'dark' ? mixHex(ra, [255, 255, 255], 0.5) : mixHex(ra, [0, 0, 0], 0.35);
+  const soft = mode === 'light' ? mixHex(ra, [0, 0, 0], 0.35) : mixHex(ra, [255, 255, 255], 0.5);
   const s = root.style;
   s.setProperty('--accent', acc.a);
   s.setProperty('--accent2', acc.b);
@@ -206,10 +221,11 @@ function applyTheme() {
   s.setProperty('--accent-ink', hexOf(ink));
   s.setProperty('--accent-soft', hexOf(soft));
   s.setProperty('--on-accent', onAccent);
+  applyThemeBackground();
   const meta = document.querySelector('meta[name="theme-color"]');
-  if (meta) meta.setAttribute('content', mode === 'dark' ? '#0e0e12' : '#f5f5f7');
+  if (meta) meta.setAttribute('content', mode === 'light' ? '#f5f5f7' : mode === 'glass' ? '#0b1020' : '#0e0e12');
   try {
-    if (window.Native && window.Native.setTheme) window.Native.setTheme(mode);
+    if (window.Native && window.Native.setTheme) window.Native.setTheme(mode === 'light' ? 'light' : 'dark');
   } catch (e) { /* 旧版壳没有这个方法，忽略 */ }
 }
 
@@ -702,8 +718,8 @@ async function readFileText(file) {
   return new TextDecoder('utf-8').decode(buf);
 }
 
-/** 把用户选的图片压成小尺寸 dataURL，存进设置里当软件图片（png 优先，过大转 jpeg） */
-function readImageToDataUrl(file, maxSide = 256) {
+/** 把用户选的图片压成小尺寸 dataURL，存进设置里当软件图片或玻璃背景（png 优先，过大转 jpeg） */
+function readImageToDataUrl(file, maxSide = 256, maxBytes = 1200 * 1024) {
   return new Promise((resolve, reject) => {
     if (!file) { reject(new Error('没有选择图片')); return; }
     const type = String(file.type || '');
@@ -729,7 +745,8 @@ function readImageToDataUrl(file, maxSide = 256) {
           ctx.drawImage(img, 0, 0, cw, ch);
           let url = cv.toDataURL('image/png');
           if (url.length > 420 * 1024) url = cv.toDataURL('image/jpeg', 0.86);
-          if (url.length > 1200 * 1024) throw new Error('图片太大，换一张小一点的');
+          if (url.length > maxBytes) url = cv.toDataURL('image/jpeg', 0.72);
+          if (url.length > maxBytes) throw new Error('图片太大，换一张小一点的');
           resolve(url);
         } catch (e) { reject(e); }
       };
@@ -2417,11 +2434,11 @@ function viewSettings() {
   const usage = si && si.usage !== null ? humanSize(si.usage) : '计算中…';
   const quota = si && si.quota ? humanSize(si.quota) : '-';
   const readerModes = [['scroll', '滚屏（默认）'], ['single', '单页横滑']];
-  const mode = (settings.themeMode === 'light' || settings.themeMode === 'auto') ? settings.themeMode : 'dark';
+  const mode = (settings.themeMode === 'light' || settings.themeMode === 'auto' || settings.themeMode === 'glass') ? settings.themeMode : 'dark';
   const curAccent = settings.themeAccent || 'mono';
   const resolvedMode = resolveThemeMode();
   const customHex = normalizeThemeHex(settings.themeCustom) || '#7c5cff';
-  const modeBtns = [['dark', '黑（深色）'], ['light', '白（浅色）'], ['auto', '跟随系统']]
+  const modeBtns = [['dark', '黑（深色）'], ['light', '白（浅色）'], ['glass', '透明玻璃'], ['auto', '跟随系统']]
     .map(([v, t]) => '<button class="seg' + (mode === v ? ' on' : '') + '" data-act="theme-mode" data-mode="' + v + '">' + t + '</button>').join('');
   const swatches = THEME_PRESETS
     .map(([k, t]) => '<button class="swatch' + (curAccent === k ? ' on' : '') + '" data-act="theme-accent" data-accent="' + k + '"><i style="background:' + themeSwatchStyle(k, resolvedMode) + '"></i><span>' + t + '</span></button>').join('');
@@ -2433,10 +2450,16 @@ function viewSettings() {
   const novelThemeVal = (settings.novelTheme === 'dark' || settings.novelTheme === 'light') ? settings.novelTheme : 'auto';
   const rateVal = Number(settings.playbackRate) || 1;
   const logoCustom = !!settings.customLogo;
+  const bgCustom = !!normalizeThemeBackground(settings.themeBackground);
   return topbar({ title: '设置', back: true })
     + '<div class="block"><div class="block-title">外观</div>'
-    + '<div class="set-row col"><div><b>主题</b><small>黑白切换：黑（深色）/ 白（浅色），也可以跟随系统</small></div>'
+    + '<div class="set-row col"><div><b>主题</b><small>深色 / 浅色 / 透明玻璃，也可以跟随系统</small></div>'
     + '<div class="theme-modes">' + modeBtns + '</div></div>'
+    + '<div class="set-row col"><div><b>玻璃背景图</b><small>透明玻璃主题下显示；选择后自动启用透明玻璃主题，支持相册图片，自动压缩到 1600px 以内（当前：' + (bgCustom ? '自定义图片' : '默认极光') + '）</small></div>'
+    + '<div class="theme-bg-pick-row"><div class="theme-bg-preview" aria-hidden="true"></div>'
+    + '<button class="btn" data-act="pick-theme-bg">' + (bgCustom ? '更换图片' : '选择图片') + '</button>'
+    + (bgCustom ? '<button class="btn" data-act="reset-theme-bg">恢复默认</button>' : '')
+    + '</div></div>'
     + '<div class="set-row col"><div><b>主题色</b><small>默认黑白（单色）；也可以选预设或自定义颜色</small></div>'
     + '<div class="theme-swatches">' + swatches + '</div>' + customRow + '</div>'
     + '</div>'
@@ -2694,10 +2717,10 @@ async function handleAction(act, el) {
       return;
     case 'theme-mode': {
       const m = el.dataset.mode;
-      settings.themeMode = (m === 'light' || m === 'auto') ? m : 'dark';
+      settings.themeMode = (m === 'light' || m === 'auto' || m === 'glass') ? m : 'dark';
       saveSettings();
       applyTheme();
-      toast('主题：' + (settings.themeMode === 'light' ? '浅色' : settings.themeMode === 'auto' ? '跟随系统' : '深色'));
+      toast('主题：' + (settings.themeMode === 'light' ? '浅色' : settings.themeMode === 'glass' ? '透明玻璃' : settings.themeMode === 'auto' ? '跟随系统' : '深色'));
       render();
       return;
     }
@@ -2707,6 +2730,43 @@ async function handleAction(act, el) {
       saveSettings();
       applyTheme();
       render();
+      return;
+    }
+    case 'pick-theme-bg': {
+      const files = await pickFile('image/*', false);
+      if (!files || !files.length) return;
+      try {
+        const dataUrl = await readImageToDataUrl(files[0], 1600, 900 * 1024);
+        const prevBg = settings.themeBackground;
+        const prevMode = settings.themeMode;
+        settings.themeBackground = dataUrl;
+        settings.themeMode = 'glass';
+        if (!saveSettings()) {
+          settings.themeBackground = prevBg;
+          settings.themeMode = prevMode;
+          applyTheme();
+          toast('存储空间不足，背景图片未保存', true);
+          return;
+        }
+        applyTheme();
+        render();
+        toast('已设置玻璃背景并启用透明玻璃主题');
+      } catch (e) {
+        toast('图片处理失败：' + ((e && e.message) || e), true);
+      }
+      return;
+    }
+    case 'reset-theme-bg': {
+      const prevBg = settings.themeBackground;
+      settings.themeBackground = '';
+      if (!saveSettings()) {
+        settings.themeBackground = prevBg;
+        toast('保存失败，已保留当前背景', true);
+        return;
+      }
+      applyTheme();
+      render();
+      toast('已恢复默认极光背景');
       return;
     }
     case 'pick-logo': {

@@ -460,6 +460,7 @@ export class NovelReader {
     // auto：跟随应用外观
     if (s.themeMode === 'light') return 'light';
     if (s.themeMode === 'dark') return 'dark';
+    if (s.themeMode === 'glass') return 'dark';
     try {
       return (window.matchMedia && window.matchMedia('(prefers-color-scheme: dark)').matches) ? 'dark' : 'light';
     } catch (e) {

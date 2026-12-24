@@ -328,10 +328,12 @@ await click('[data-act="nav"][data-view="settings"]');
 await sleep(400);
 await check('设置页渲染成人内容总开关', async () => (await text()).includes('成人内容总开关'));
 
-// 外观主题：黑白切换 + 主题色自定义
+// 外观主题：黑 / 白 / 透明玻璃 + 玻璃背景图 + 主题色自定义
 await check('设置页渲染外观选项', async () => {
   const t = await text();
-  return t.includes('黑白切换') && t.includes('主题色') && (await ev("!!document.querySelector('[data-act=\"theme-mode\"][data-mode=\"light\"]')"));
+  return t.includes('透明玻璃') && t.includes('玻璃背景图') && t.includes('主题色')
+    && (await ev("!!document.querySelector('[data-act=\"theme-mode\"][data-mode=\"light\"]')"))
+    && (await ev("!!document.querySelector('[data-act=\"pick-theme-bg\"]')"));
 });
 await click('[data-act="theme-mode"][data-mode="light"]');
 await sleep(250);
@@ -369,6 +371,55 @@ await check('切回深色 + 黑白单色', async () => {
   const acc = await ev("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
   return theme === 'dark' && acc === '#e6e6e6';
 });
+
+await click('[data-act="theme-mode"][data-mode="glass"]');
+await sleep(300);
+await check('透明玻璃主题生效（背景层 + 半透明面板 + 背景模糊）', async () => {
+  const theme = await ev("document.documentElement.getAttribute('data-theme')");
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').themeMode");
+  const layer = await ev("getComputedStyle(document.getElementById('theme-bg')).display");
+  const surface = await ev("(function(){var el=document.querySelector('.btn'); return el ? getComputedStyle(el).backgroundColor : '';})()");
+  const blur = await ev("(function(){var el=document.querySelector('.btn'); if(!el) return ''; var cs=getComputedStyle(el); return cs.backdropFilter || cs.webkitBackdropFilter || '';})()");
+  return theme === 'glass' && saved === 'glass' && layer !== 'none' && surface.startsWith('rgba(') && !!blur && blur !== 'none';
+});
+await check('透明玻璃下黑白单色强调色保持浅色', async () => {
+  const acc = await ev("getComputedStyle(document.documentElement).getPropertyValue('--accent').trim()");
+  return acc === '#e6e6e6';
+});
+await click('[data-act="theme-mode"][data-mode="dark"]');
+await sleep(200);
+await click('[data-act="pick-theme-bg"]');
+await sleep(200);
+await ev(`(function(){
+  const bin = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+  const arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  const f = new File([arr], 'bg.png', { type: 'image/png' });
+  const dt = new DataTransfer(); dt.items.add(f);
+  const inp = document.getElementById('file-picker');
+  inp.files = dt.files;
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(1200);
+await check('选择背景图后自动启用透明玻璃并渲染', async () => {
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}')");
+  const theme = await ev("document.documentElement.getAttribute('data-theme')");
+  const layerBg = await ev("getComputedStyle(document.getElementById('theme-bg')).backgroundImage");
+  const customVar = await ev("document.documentElement.style.getPropertyValue('--theme-bg-custom')");
+  return theme === 'glass' && saved.themeMode === 'glass'
+    && String(saved.themeBackground || '').startsWith('data:image/')
+    && layerBg.includes('data:image/') && customVar.includes('data:image/');
+});
+await check('设置页出现恢复默认玻璃背景按钮', async () => (await ev("!!document.querySelector('[data-act=\"reset-theme-bg\"]')")) === true);
+await click('[data-act="reset-theme-bg"]');
+await sleep(300);
+await check('恢复默认玻璃背景', async () => {
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}')");
+  const customVar = await ev("document.documentElement.style.getPropertyValue('--theme-bg-custom')");
+  return saved.themeBackground === '' && customVar === '';
+});
+await click('[data-act="theme-mode"][data-mode="dark"]');
+await sleep(200);
 
 await click('[data-act="toggle-r18"]');
 await sleep(300);
