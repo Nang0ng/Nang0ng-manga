@@ -4,7 +4,7 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.1.3.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.3/Nang0ng-manga-v1.1.3.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.1.3.apk`）
+- 安装包：[南宫漫画-v1.1.3.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.3/Nang0ng-manga-v1.1.3.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.1.3.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.1.3.apk`）
 - 版本历史：
   - **v1.1.3**：新增「透明玻璃」外观主题 —— 半透明毛玻璃面板 + 背景模糊，可自定义背景图片（自动压缩到最长边 1600px / 约 900KB 内，留空用默认极光渐变，刷新与重启后自动恢复）；黑白单色强调色在玻璃模式下自动取亮色文字；同步 iOS 前端，新增玻璃主题 UI 回归断言
   - **v1.1.2**：修复阅读器底部操作栏（上一话 / 下一话）浮在屏幕中间的问题 —— 底栏改为固定贴底（`.reader-hud` 顶对齐 + `.r-bottom` `margin-top: auto`），同步 iOS 前端，新增「底栏贴底」UI 回归断言
