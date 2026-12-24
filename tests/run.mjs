@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import crypto from 'node:crypto';
 import {
   pick, zipStore, decodeAny, encodeShareCode, normalizePlugin, serializePlugin,
-  classifyNsfw, isNsfwText, sanitizeFilename, humanSize, crc32, toBase64, fromBase64,
+  classifyNsfw, isNsfwText, isNsfwLabel, sanitizeFilename, humanSize, crc32, toBase64, fromBase64,
   validatePlugin, NSFW_KEYWORDS,
 } from '../android/assets/www/js/core.js';
 import {
@@ -74,6 +74,26 @@ test('成人内容自动分类', () => {
   assert.equal(isNsfwText('Avatar 阿凡达'), false, 'avatar 不应误判');
   assert.equal(isNsfwText('海贼王'), false);
   assert.equal(isNsfwText('18禁 同人本'), true);
+  assert.equal(isNsfwText('異世界Green hat man～用最強技能讓基友的女人惡墮'), true, '恶堕应识别');
+  assert.equal(isNsfwText('鬼畜英雄'), true, '鬼畜应识别');
+  assert.equal(classifyNsfw({ title: '星期一的豐滿', tags: [], description: '' }), true, '擦边标题应识别');
+  assert.equal(classifyNsfw({ title: '花咲家的性福生活', tags: [], description: '' }), true, '性福标题应识别');
+  assert.equal(classifyNsfw({ title: '普通冒险故事', tags: [], description: '人物塑造丰满，剧情热血' }), false, '简介里普通词不误伤');
+  // 普通源（如拷贝漫画）里常见的日文成人标题 / 英文字成人标题也要能识别
+  assert.equal(isNsfwText('処女の微熱'), true, '日文 処女 应识别');
+  assert.equal(isNsfwText('えっちーみっくす!!'), true, '日文 えっち 应识别');
+  assert.equal(isNsfwText('発情セックスDays'), true, '日文 セックス 应识别');
+  assert.equal(isNsfwText('Bitch Trap'), true, '英文 Bitch 应识别');
+  assert.equal(classifyNsfw({ title: '伊織もえ寫真合集', tags: [], description: '' }), true, '寫真合集应识别');
+  assert.equal(classifyNsfw({ title: '來購買成人用品的優等生', tags: [], description: '' }), true, '成人用品应识别');
+  assert.equal(classifyNsfw({ title: '黑色四叶草', tags: ['日韩动漫'], description: '' }), false, '普通动漫不误判');
+  assert.equal(classifyNsfw({ title: '我的青春恋爱物语果然有问题', tags: ['恋爱'], description: '' }), false, '恋爱标签不误判');
+  assert.equal(isNsfwLabel('雜誌附贈寫真集'), true, '写真分类应识别');
+  assert.equal(isNsfwLabel('無修正'), true, '無修正分类应识别');
+  assert.equal(isNsfwLabel('港台三级'), true, '三级分类应识别');
+  assert.equal(isNsfwLabel('两性课堂'), true, '两性课堂分类应识别');
+  assert.equal(isNsfwLabel('有声动漫'), false, '有声动漫不是成人分类');
+  assert.equal(isNsfwLabel('校园'), false, '校园不是成人分类');
   assert.ok(NSFW_KEYWORDS.length > 10);
 });
 
@@ -526,10 +546,12 @@ await testAsync('MacCMS 动漫源：分类 → 搜索 → 剧集 → 播放', as
     vod_play_from: 'feifan$$$ffm3u8',
     vod_play_url: '第01集$https://share/x$$$第01集$https://cdn/1/index.m3u8#第02集$https://cdn/1/index2.m3u8',
   };
+  const urls = [];
   const ctx = {
     config: { baseUrl: plugin.config.baseUrl },
     settings: {}, encode: encodeURIComponent, pick,
     getJSON: async (url) => {
+      urls.push(url);
       if (url.includes('ac=list')) {
         return {
           code: 1, list: [],
@@ -548,6 +570,13 @@ await testAsync('MacCMS 动漫源：分类 → 搜索 → 剧集 → 播放', as
   const cats = await rt.categories();
   assert.equal(cats.length, 2);
   assert.ok(cats.every((c) => /动漫/.test(c.name)));
+  await rt.search('宝可梦', 1, { categoryId: '30' });
+  assert.ok(urls.some((u) => u.includes('ac=detail') && u.includes('wd=') && u.includes('t=30')),
+    '传入 categoryId 时搜索请求应带 t= 分类参数');
+  const beforePlain = urls.length;
+  await rt.search('宝可梦', 1);
+  assert.ok(urls.slice(beforePlain).some((u) => u.includes('ac=detail') && u.includes('wd=') && !u.includes('&t=')),
+    '未传分类时搜索请求不带 t=');
   const items = await rt.category('30', 1);
   assert.equal(items[0].kind, 'anime');
   assert.equal(items[0].sourceId, plugin.id);

@@ -4,8 +4,10 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[Nang0ng-manga-v1.0.9.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.0.9/Nang0ng-manga-v1.0.9.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.0.9.apk`）
+- 安装包：[Nang0ng-manga-v1.1.1.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.1/Nang0ng-manga-v1.1.1.apk)（Release 附件；仓库内亦存于 `dist/Nang0ng-manga-v1.1.1.apk`）
 - 版本历史：
+  - **v1.1.1**：播放器优化 —— 自定义控制条（进度拖动、缓冲显示、时间、±10 秒、播放 / 暂停、倍速 0.5x~2x、画中画按钮）、手势（左右滑快进快退、左半屏上下滑调亮度、右半屏上下滑调音量、双击左右快退 / 快进 10 秒、长按 2x 快进、单击显示 / 隐藏控制条）、每集续播位置记忆、自动连播与倍速设置、切换清晰度 / 线路保留进度、HLS 网络 / 解码错误自动重试、播放时屏幕常亮；定制化 —— 设置里可更换软件图片（首页标题、我的头像、应用图标同步更换，支持相册图片自动压缩），可自定义软件名称；首页顶栏实时显示当前日期与时间（每秒刷新）；成人内容过滤加强 —— 扩充中英文 / 日文成人关键词与分类名识别（寫真集、無修正、港片三级、两性课堂、节操等），成人分类下的条目整体按成人内容过滤，成人来源即使旧插件记录丢了 nsfw 标记也强制按成人来源处理，总开关关闭时成人关键词搜索直接拦截，并可在「漫画源与插件」里把任意来源单独标记为含成人内容（仅总开关开启时显示）；内置动漫源脚本升级到 1.0.2
+  - **v1.1.0**：成人内容总开关 —— 关闭时首页 / 搜索 / 专区 / 书架 / 历史 / 书签 / 下载 / 详情全部不显示成人内容，旧缓存条目自动过滤，切换开关后残留结果清空；成人内容自动分类（条目标记、来源标记或标题 / 作者 / 简介 / 标签关键词任一命中即判定）；专区支持搜索 —— 分类页只搜当前来源并带入当前分类，分区页搜当前分区的来源
   - **v1.0.9**：搜索支持按类型筛选 —— 搜索页新增「全部 / 漫画 / 动漫 / 小说」切换，切到某一类只搜该类型已启用的来源；搜索中切换类型自动用当前关键词重搜（旧请求结果自动作废）；输入框提示与来源数量随类型变化
   - **v1.0.8**：里番动漫源从 2 个增加到 9 个 —— 新增 爱奇艺资源（里番动漫）、玉兔资源（卡通动漫）、星夜资源（动漫激情）、红楼资源（成人动漫）、杏吧资源（成人动漫）、搜AV资源（动漫-里番中字）、嘿嘿资源（成人动漫）七个 R18 动漫专源，均实测可播 m3u8 分片；搜索接口关闭的资源站（如红楼）自动按无结果处理；普通动漫源保持 15 个
   - **v1.0.7**：修复 Android 番剧播放「错误码 4」—— WebView 谎报原生 HLS 支持导致直连上游失败，现强制走 hls.js + 同源流式代理；播放器错误提示细化到错误码含义与 HTTP 状态
@@ -88,13 +90,13 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/南宫漫画-v1.0.9.apk
+# 产物：dist/南宫漫画-v1.1.1.apk
 # 共存预览版（不同包名，可与正式版同时安装）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -Variant preview
-# 产物：dist/南宫漫画-v1.0.9-preview.apk
+# 产物：dist/南宫漫画-v1.1.1-preview.apk
 ```
 
-共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.0.9-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
+共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.1.1-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
 
 构建脚本做了什么：
 

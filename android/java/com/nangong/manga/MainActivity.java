@@ -913,6 +913,17 @@ public class MainActivity extends Activity {
             });
         }
 
+        /** 视频播放时保持屏幕常亮 */
+        @JavascriptInterface
+        public void setKeepScreenOn(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    if (webView != null) webView.setKeepScreenOn(on);
+                }
+            });
+        }
+
         @JavascriptInterface
         public void openUrl(final String url) {
             try {

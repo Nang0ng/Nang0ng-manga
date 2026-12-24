@@ -47,7 +47,7 @@ function maccmsAnimeSource(ctx) {
   }
 
   const ANIME_RE = /动漫|动画|番剧|動畫|動漫|漫剧|漫劇/;
-  const ADULT_RE = /伦理|倫理|理论|三級|三级|写真|两性|成人|里番|裏番/;
+  const ADULT_RE = /伦理|倫理|理论|理論|三級|三级|写真|寫真|兩性|两性|成人|里番|裏番|情色|色情|激情|福利|擦边|擦邊|无修|無修|无码|無碼|有码|有碼|[Hh]漫|[Hh]動/;
   // config.typeRegex：只收命中该正则的分类（用于「里番动漫」这类成人动漫专源）
   const TYPE_RE = cfg.typeRegex ? new RegExp(String(cfg.typeRegex), 'i') : null;
   const ALLOW_ADULT = cfg.allowAdult === true;
@@ -133,12 +133,13 @@ function maccmsAnimeSource(ctx) {
     return n > 0 ? n : 1;
   }
 
-  async function search(keyword, page) {
+  async function search(keyword, page, opts) {
     const p = pageNo(page);
     const kw = encodeURIComponent(String(keyword || '').trim());
+    const t = opts && opts.categoryId ? ('&t=' + encodeURIComponent(String(opts.categoryId))) : '';
     let j;
     try {
-      j = await api('ac=detail&pg=' + p + '&wd=' + kw);
+      j = await api('ac=detail&pg=' + p + '&wd=' + kw + t);
     } catch (e) {
       // 部分资源站关闭了搜索（直接返回「禁止搜索」而非 JSON），按无结果处理，避免整次搜索报错
       if (/非 JSON|禁止搜索/i.test(String((e && e.message) || e))) return [];
@@ -345,7 +346,7 @@ function site(id, name, baseUrl, homepage, description) {
   return {
     id: 'anime.' + id,
     name: name,
-    version: '1.0.0',
+    version: '1.0.2',
     author: '南宫漫画',
     description: description,
     homepage: homepage,
@@ -399,7 +400,7 @@ function adultSite(id, name, baseUrl, homepage, description, typeRegex) {
   return {
     id: 'anime.' + id,
     name: name,
-    version: '1.0.0',
+    version: '1.0.2',
     author: '南宫漫画',
     description: description,
     homepage: homepage,

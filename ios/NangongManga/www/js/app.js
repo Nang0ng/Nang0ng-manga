@@ -1,7 +1,7 @@
 // 南宫漫画 / 主程序
 import {
   APP_NAME, escapeHtml, sanitizeFilename, humanSize, nowText,
-  serializePlugin, toBase64, NSFW_KEYWORDS,
+  serializePlugin, toBase64, NSFW_KEYWORDS, isNsfwText, isNsfwLabel, classifyNsfw,
 } from './core.js';
 import { PluginManager, builtinCatalog, createRuntime } from './engine.js';
 import * as HTTP from './http.js';
@@ -21,7 +21,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.0.9';
+const VERSION = '1.1.1';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -34,6 +34,12 @@ const DEFAULT_SETTINGS = {
   themeMode: 'dark',      // dark 黑 / light 白 / auto 跟随系统
   themeAccent: 'mono',    // mono 黑白 / violet 原版 / blue / green / orange / custom
   themeCustom: '#7c5cff',
+  customLogo: '',         // 自定义软件图片（dataURL）
+  customName: '',         // 自定义软件名称，留空用 APP_NAME
+  playbackRate: 1,        // 播放倍速
+  autoNext: true,         // 播完自动下一集
+  resumePlay: true,       // 记住每集播放位置
+  adultSourceIds: [],     // 用户单独标记为“含成人内容”的来源 id
 };
 
 const storage = {
@@ -53,6 +59,7 @@ function loadJSON(key, fallback) {
 }
 
 let settings = { ...DEFAULT_SETTINGS, ...loadJSON(SETTINGS_KEY, {}) };
+if (!Array.isArray(settings.adultSourceIds)) settings.adultSourceIds = [];
 let shelf = loadJSON(SHELF_KEY, {});        // key -> { book, addedAt, progress }
 let history = loadJSON(HISTORY_KEY, []);    // [{ key, book, chapterId, chapterTitle, chapterIndex, pageIndex, totalPages, ratio, updatedAt }]
 let marks = loadJSON(MARKS_KEY, []);        // [{ id, key, book, chapterId, chapterTitle, chapterIndex, pageIndex, total, createdAt }]
@@ -206,6 +213,52 @@ function applyTheme() {
   } catch (e) { /* 旧版壳没有这个方法，忽略 */ }
 }
 
+/* --------------------------- 定制：软件图片 / 名称 --------------------------- */
+
+function appBrandName() {
+  const v = String(settings.customName || '').trim();
+  return v || APP_NAME;
+}
+
+function appLogoUrl() {
+  return settings.customLogo || 'img/avatar.png';
+}
+
+function applyBranding() {
+  try { document.title = appBrandName(); } catch (e) { /* ignore */ }
+  try {
+    const links = document.querySelectorAll('link[rel="icon"], link[rel="apple-touch-icon"]');
+    for (const l of links) l.setAttribute('href', appLogoUrl());
+  } catch (e) { /* ignore */ }
+}
+
+/* --------------------------- 首页时钟 --------------------------- */
+
+const CLOCK_WEEKDAYS = ['周日', '周一', '周二', '周三', '周四', '周五', '周六'];
+
+function pad2(n) { return String(n).padStart(2, '0'); }
+
+function homeClockHtml(d) {
+  const t = d || new Date();
+  return '<span class="hc-date">' + (t.getMonth() + 1) + '月' + t.getDate() + '日 ' + CLOCK_WEEKDAYS[t.getDay()] + '</span>'
+    + '<span class="hc-time">' + pad2(t.getHours()) + '<i>:</i>' + pad2(t.getMinutes()) + '<small>:' + pad2(t.getSeconds()) + '</small></span>';
+}
+
+let clockTimer = null;
+
+function startClock() {
+  if (clockTimer) return;
+  const tick = () => {
+    const el = document.getElementById('home-clock');
+    if (el) el.innerHTML = homeClockHtml();
+  };
+  tick();
+  clockTimer = setInterval(tick, 1000);
+  try {
+    document.addEventListener('visibilitychange', () => { if (!document.hidden) tick(); });
+  } catch (e) { /* ignore */ }
+}
+
 /* --------------------------- 本地缓存（秒开 / 离线兜底） --------------------------- */
 
 const CHAP_CACHE_KEY = 'ng.cache.chapters.v1';
@@ -244,17 +297,18 @@ function writeChapterCache(key, list) {
   } catch (e) { /* ignore */ }
 }
 
-/** 首页可展示的来源：只取当前类型、已启用、非成人的来源 */
+/** 首页可展示的来源：当前类型、已启用；成人内容总开关关闭时排除成人来源 */
 function homeSources(kind) {
   const k = kind || state.home.kind || 'manga';
-  return activeSources().filter((p) => (p.kind || 'manga') === k && !p.nsfw);
+  return activeSources().filter((p) => (p.kind || 'manga') === k && (adultAllowed() || !sourceIsNsfw(p)));
 }
 
-/** 搜索来源：all 表示全部已启用来源，否则只取对应类型（漫画 / 动漫 / 小说） */
+/** 搜索来源：all 表示全部已启用来源，否则只取对应类型（漫画 / 动漫 / 小说）；成人内容总开关关闭时排除成人来源 */
 function searchSources(kind) {
   const k = kind || state.search.kind || 'all';
-  if (k === 'all') return activeSources();
-  return activeSources().filter((p) => (p.kind || 'manga') === k);
+  const list = activeSources().filter((p) => adultAllowed() || !sourceIsNsfw(p));
+  if (k === 'all') return list;
+  return list.filter((p) => (p.kind || 'manga') === k);
 }
 
 function readHomeCache(tab) {
@@ -263,15 +317,15 @@ function readHomeCache(tab) {
     const rec = all[tab];
     if (!rec || !Array.isArray(rec.items)) return null;
     if (Date.now() - (rec.ts || 0) > HOME_CACHE_TTL) return null;
-    // 旧缓存里可能混进了成人条目，这里再筛一遍
-    return rec.items.filter((it) => it && !it.nsfw);
+    // 旧缓存里可能混进了成人条目，这里按总开关再筛一遍
+    return rec.items.filter((it) => it && (adultAllowed() || !isAdultBook(it)));
   } catch (e) { return null; }
 }
 
 function writeHomeCache(tab, items) {
   try {
     const all = loadCacheObj(HOME_CACHE_KEY);
-    const clean = (items || []).filter((it) => it && !it.nsfw);
+    const clean = (items || []).filter((it) => it && (adultAllowed() || !isAdultBook(it)));
     all[tab] = { ts: Date.now(), items: clean.slice(0, CACHE_MAX_HOME) };
     storage.set(HOME_CACHE_KEY, JSON.stringify(all));
   } catch (e) { /* ignore */ }
@@ -349,6 +403,38 @@ function activeSources() {
   return pm.enabledList();
 }
 
+/** 内置成人来源 id：即使本地旧插件记录丢了 nsfw / builtin 标记，也永远按成人来源处理 */
+const BUILTIN_NSFW_IDS = new Set(builtinCatalog().filter((it) => it.nsfw).map((it) => it.id));
+
+/** 用户手动把某个来源单独标记为“含成人内容” */
+function isManualAdultSource(id) {
+  return !!id && Array.isArray(settings.adultSourceIds) && settings.adultSourceIds.indexOf(id) >= 0;
+}
+
+/** 来源是否属于成人来源：内置成人源 / 用户单独标记 / 插件自身 nsfw 标记 */
+function sourceIsNsfw(p) {
+  if (!p) return false;
+  const id = p.id || '';
+  if (id && (BUILTIN_NSFW_IDS.has(id) || isManualAdultSource(id))) return true;
+  return !!p.nsfw;
+}
+
+/** 分类是否属于成人分类：分类自身标记 / 分类名 / 所属成人来源 */
+function categoryIsAdult(c) {
+  if (!c) return false;
+  if (c.nsfw) return true;
+  if (isNsfwLabel(c.name || '')) return true;
+  return sourceIsNsfw(c.sourceId ? pm.get(c.sourceId) : null);
+}
+
+/** 源商店目录项是否属于成人来源 */
+function storeItemIsNsfw(it) {
+  if (!it) return false;
+  const id = it.id || '';
+  if (id && (BUILTIN_NSFW_IDS.has(id) || isManualAdultSource(id))) return true;
+  return !!it.nsfw;
+}
+
 /* ========================================================================== */
 /*                                  状态                                      */
 /* ========================================================================== */
@@ -360,7 +446,10 @@ const state = {
   home: { kind: 'manga', tab: 'hot', sourceId: '', items: [], page: 1, loading: false, error: '', noMore: false },
   search: { q: '', kind: 'all', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
   detail: { book: null, chapters: [], loading: false, error: '', sel: new Set() },
-  zones: { tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false, noMore: false, loadSeq: 0, catsSeq: 0 },
+  zones: {
+    tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false, noMore: false, loadSeq: 0, catsSeq: 0,
+    search: { q: '', active: false, loading: false, items: [], page: 1, noMore: false, errors: [], seq: 0, searched: false, notice: '' },
+  },
   shelfTab: 'shelf',
   downloadRecords: null,
   storageInfo: null,
@@ -379,6 +468,93 @@ function rememberBook(b) {
   if (!b || b.id === undefined || b.id === null) return null;
   BOOKS.set(bookKeyOf(b), b);
   return b;
+}
+
+/* ------------------------------ 成人内容总开关 ------------------------------ */
+
+/** 成人内容总开关：settings.showR18 关闭时，首页 / 搜索 / 专区 / 书架 / 历史 / 书签 / 下载 / 详情全部过滤成人内容 */
+function adultAllowed() { return settings.showR18 === true; }
+
+/** 判断一本书 / 条目是否属于成人内容：条目标记、来源标记、标题/作者/简介/标签关键词任一命中 */
+function isAdultBook(b) {
+  if (!b) return false;
+  if (b.nsfw) return true;
+  const sid = b.sourceId || '';
+  if (sid && (BUILTIN_NSFW_IDS.has(sid) || isManualAdultSource(sid))) return true;
+  if (sid) {
+    const p = pm.get(sid);
+    if (p && sourceIsNsfw(p)) return true;
+  }
+  return classifyNsfw(b);
+}
+
+/** 总开关关闭时，成人内容一律不可见、不可打开 */
+function adultBlocked(b) { return !adultAllowed() && isAdultBook(b); }
+
+function visibleShelfRecords() {
+  return Object.values(shelf)
+    .filter((rec) => rec && rec.book && !adultBlocked(rec.book))
+    .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+}
+
+function visibleHistory() {
+  return history.filter((h) => h && (!h.book || !adultBlocked(h.book)));
+}
+
+function visibleMarks() {
+  return marks.filter((m) => m && (!m.book || !adultBlocked(m.book)));
+}
+
+function isAdultDownload(r) {
+  if (!r) return false;
+  if (r.book) return isAdultBook(r.book);
+  const sid = r.sourceId || '';
+  if (sid && (BUILTIN_NSFW_IDS.has(sid) || isManualAdultSource(sid))) return true;
+  const p = sid ? pm.get(sid) : null;
+  return sourceIsNsfw(p) || isNsfwText(r.mangaTitle || '');
+}
+
+function visibleDownloads() {
+  const list = state.downloadRecords || [];
+  if (adultAllowed()) return list;
+  return list.filter((r) => !isAdultDownload(r));
+}
+
+function visibleSearchHistory() {
+  return adultAllowed() ? searchHistory.slice() : searchHistory.filter((q) => !isNsfwLabel(q));
+}
+
+/** 切换成人内容总开关后，把各页残留的旧结果全部清掉，避免开关前的缓存内容继续显示 */
+function resetAdultContentState() {
+  homeSeq++;
+  searchSeq++;
+  state.home.items = [];
+  state.home.page = 1;
+  state.home.noMore = false;
+  state.home.error = '';
+  state.home.loading = false;
+  if (state.home.sourceId && !homeSources(state.home.kind).some((p) => p.id === state.home.sourceId)) {
+    state.home.sourceId = '';
+  }
+  state.search.items = [];
+  state.search.q = '';
+  state.search.errors = [];
+  state.search.page = 1;
+  state.search.noMore = false;
+  state.search.searched = false;
+  state.search.loading = false;
+  state.zones.inited = false;
+  state.zones.cat = null;
+  state.zones.cats = [];
+  state.zones.items = [];
+  state.zones.page = 1;
+  state.zones.loadingCats = false;
+  state.zones.loading = false;
+  state.zones.catsSeq = (state.zones.catsSeq || 0) + 1;
+  state.zones.loadSeq = (state.zones.loadSeq || 0) + 1;
+  if (state.zones.tab === 'r18') state.zones.tab = 'manga';
+  state.downloadRecords = null;
+  resetZoneSearch();
 }
 
 /* ========================================================================== */
@@ -526,6 +702,43 @@ async function readFileText(file) {
   return new TextDecoder('utf-8').decode(buf);
 }
 
+/** 把用户选的图片压成小尺寸 dataURL，存进设置里当软件图片（png 优先，过大转 jpeg） */
+function readImageToDataUrl(file, maxSide = 256) {
+  return new Promise((resolve, reject) => {
+    if (!file) { reject(new Error('没有选择图片')); return; }
+    const type = String(file.type || '');
+    if (type && !/^image\//i.test(type)) { reject(new Error('请选择图片文件')); return; }
+    const reader = new FileReader();
+    reader.onerror = () => reject(new Error('读取图片失败'));
+    reader.onload = () => {
+      const img = new Image();
+      img.onerror = () => reject(new Error('图片解析失败'));
+      img.onload = () => {
+        try {
+          const w = Number(img.naturalWidth || img.width) || 0;
+          const h = Number(img.naturalHeight || img.height) || 0;
+          if (!w || !h) throw new Error('图片尺寸无效');
+          const scale = Math.min(1, maxSide / Math.max(w, h));
+          const cw = Math.max(1, Math.round(w * scale));
+          const ch = Math.max(1, Math.round(h * scale));
+          const cv = document.createElement('canvas');
+          cv.width = cw;
+          cv.height = ch;
+          const ctx = cv.getContext('2d');
+          ctx.clearRect(0, 0, cw, ch);
+          ctx.drawImage(img, 0, 0, cw, ch);
+          let url = cv.toDataURL('image/png');
+          if (url.length > 420 * 1024) url = cv.toDataURL('image/jpeg', 0.86);
+          if (url.length > 1200 * 1024) throw new Error('图片太大，换一张小一点的');
+          resolve(url);
+        } catch (e) { reject(e); }
+      };
+      img.src = String(reader.result || '');
+    };
+    reader.readAsDataURL(file);
+  });
+}
+
 /* ------------------------------ 保存文件到手机 ------------------------------ */
 
 async function saveBytesToPhone(filename, bytes, mime) {
@@ -571,6 +784,7 @@ function taskSummary() {
   let pending = 0;
   let failed = 0;
   for (const t of dlTasks.values()) {
+    if (t && t.book && adultBlocked(t.book)) continue;
     if (t.status === 'running') running++;
     else if (t.status === 'pending') pending++;
     else if (t.status === 'error') failed++;
@@ -592,6 +806,10 @@ function patchDownloadsUI() {
 }
 
 function enqueueDownload(book, chapter) {
+  if (adultBlocked(book)) {
+    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return;
+  }
   const key = Store.chapterKey(book.sourceId, book.id, chapter.id);
   const prev = dlTasks.get(key);
   if (prev && (prev.status === 'pending' || prev.status === 'running' || prev.status === 'done')) {
@@ -845,9 +1063,15 @@ const animePlayer = new AnimePlayer({
   onClose: () => { render(); },
   onProgress: recordProgress,
   onToast: (m) => toast(m),
+  getSettings: () => settings,
+  saveSettings: (patch) => { Object.assign(settings, patch); saveSettings(); },
 });
 
 function openReading(book, chapters, startIndex = 0, startPage = 0) {
+  if (adultBlocked(book)) {
+    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return;
+  }
   if (!chapters || !chapters.length) {
     toast('章节列表还没加载好', true);
     return;
@@ -866,6 +1090,10 @@ function openReading(book, chapters, startIndex = 0, startPage = 0) {
 
 async function resumeEntry(entry, pageOverride) {
   if (!entry || !entry.book) return;
+  if (adultBlocked(entry.book)) {
+    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return;
+  }
   rememberBook(entry.book);
   let chapters = [];
   if (state.detail.book && bookKeyOf(state.detail.book) === bookKeyOf(entry.book) && state.detail.chapters.length) {
@@ -902,7 +1130,7 @@ async function loadHome(tab, more = false) {
   // 选中的来源若已停用 / 被标为成人 / 不属当前类型，自动回到「全部来源」
   let avail = homeSources(kindNow);
   if (h.sourceId && !avail.some((p) => p.id === h.sourceId)) h.sourceId = '';
-  const cacheKey = kindNow + ':' + tabNow + ':' + (h.sourceId || 'all');
+  const cacheKey = kindNow + ':' + tabNow + ':' + (h.sourceId || 'all') + (adultAllowed() ? ':adult' : '');
   const page = more ? h.page + 1 : 1;
   if (!more) {
     // 先秒开上次的首页缓存（已有列表就保留旧内容，等刷新完成再替换）
@@ -928,7 +1156,7 @@ async function loadHome(tab, more = false) {
       if (seq !== homeSeq) return;
       const mine = [];
       for (const it of (items || [])) {
-        if (it.nsfw) continue; // 成人内容只进 R18 专区
+        if (adultBlocked(it)) continue; // 成人内容总开关关闭时，成人条目一律不进首页
         const k = bookKeyOf(it);
         if (seen.has(k)) continue;
         seen.add(k);
@@ -965,6 +1193,19 @@ async function loadSearch(more = false) {
   const s = state.search;
   const q = String(s.q || '').trim();
   if (!q) { toast('请输入搜索关键词'); return; }
+  // 成人内容总开关关闭时，成人关键词一律不搜（也就不会有漏检的成人结果）
+  if (!adultAllowed() && isNsfwLabel(q)) {
+    searchSeq++;
+    s.items = [];
+    s.page = 1;
+    s.noMore = false;
+    s.loading = false;
+    s.errors = [];
+    s.searched = true;
+    render();
+    toast('成人内容已关闭，开启「成人内容总开关」后再搜索这类关键词', true);
+    return;
+  }
   if (more && s.loading) return;
   if (more && s.noMore) { toast('没有更多了'); return; }
   const kindNow = s.kind || 'all';
@@ -986,7 +1227,7 @@ async function loadSearch(more = false) {
       if (seq !== searchSeq) return;
       let n = 0;
       for (const it of (items || [])) {
-        if (it.nsfw && !settings.showR18) continue;
+        if (adultBlocked(it)) continue;
         const k = bookKeyOf(it);
         if (seen.has(k)) continue;
         seen.add(k);
@@ -1010,6 +1251,10 @@ async function loadSearch(more = false) {
 }
 
 async function openDetail(book, { silent = false } = {}) {
+  if (adultBlocked(book)) {
+    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return [];
+  }
   rememberBook(book);
   const key = bookKeyOf(book);
   const cached = readChapterCache(key);
@@ -1059,8 +1304,8 @@ async function loadZoneCats(force = false) {
   const z = state.zones;
   if (z.inited && !force) return;
   if (z.loadingCats && !force) return;
-  // 成人内容未开启时，R18 分区一律回到漫画分区，避免残留状态泄露成人分类
-  if (z.tab === 'r18' && !settings.showR18) {
+  // 成人内容总开关未开启时，R18 分区一律回到漫画分区，避免残留状态泄露成人分类
+  if (z.tab === 'r18' && !adultAllowed()) {
     z.tab = 'manga';
     z.cat = null;
     z.cats = [];
@@ -1076,7 +1321,11 @@ async function loadZoneCats(force = false) {
   z.loadSeq = (z.loadSeq || 0) + 1;
   z.loading = false;
   render();
-  const sources = activeSources().filter((p) => (tab === 'r18' ? true : (p.kind || 'manga') === tab));
+  // R18 分区只在成人内容总开关开启时可用；普通分区始终不查成人来源
+  const sources = activeSources().filter((p) => {
+    if (tab === 'r18') return adultAllowed();
+    return !sourceIsNsfw(p) && (p.kind || 'manga') === tab;
+  });
   const errs = [];
   await Promise.all(sources.map(async (p) => {
     try {
@@ -1084,8 +1333,11 @@ async function loadZoneCats(force = false) {
       const cats = await rt.categories();
       if ((z.catsSeq || 0) !== seq) return; // 已切换分区，丢弃旧结果
       const added = [];
+      const srcAdult = sourceIsNsfw(p);
       for (const c of cats) {
-        const item = { ...c, kind: p.kind || 'manga', sourceName: p.name };
+        const item = { ...c, kind: p.kind || 'manga', sourceName: p.name, sourceId: c.sourceId || p.id };
+        // 成人来源 / 成人分类名 / 分类自带 nsfw 标记，任一命中都算成人分类
+        if (srcAdult || isNsfwLabel(c.name || '')) item.nsfw = true;
         if (tab === 'r18') {
           if (item.nsfw) added.push(item);
         } else if (!item.nsfw) {
@@ -1110,10 +1362,121 @@ async function loadZoneCats(force = false) {
   render();
 }
 
+function resetZoneSearch() {
+  const s = state.zones.search;
+  if (!s) return;
+  s.seq = (s.seq || 0) + 1;
+  s.q = '';
+  s.active = false;
+  s.loading = false;
+  s.items = [];
+  s.page = 1;
+  s.noMore = false;
+  s.errors = [];
+  s.searched = false;
+  s.notice = '';
+}
+
+/** 专区搜索范围：分类页只搜当前来源并传入分类；分区页搜当前分区的来源 */
+function zoneSearchPlan() {
+  const z = state.zones;
+  if (z.cat) {
+    const p = pm.get(z.cat.sourceId);
+    // 总开关关闭时，成人来源 / 成人分类一律不参与专区搜索
+    if (p && p.enabled !== false && (adultAllowed() || (!sourceIsNsfw(p) && !categoryIsAdult(z.cat)))) return { sources: [p], cat: z.cat, adultOnly: false };
+    return { sources: [], cat: z.cat, adultOnly: false };
+  }
+  if (z.tab === 'r18') {
+    if (!adultAllowed()) return { sources: [], cat: null, adultOnly: true };
+    return { sources: activeSources(), cat: null, adultOnly: true };
+  }
+  const srcs = activeSources().filter((p) => !sourceIsNsfw(p) && (p.kind || 'manga') === z.tab);
+  return { sources: srcs, cat: null, adultOnly: false };
+}
+
+async function loadZoneSearch(more = false) {
+  const z = state.zones;
+  const s = z.search;
+  const q = String(s.q || '').trim();
+  if (!q) { toast('请输入搜索关键词'); return; }
+  // 成人内容总开关关闭时，成人关键词一律不搜
+  if (!adultAllowed() && isNsfwLabel(q)) {
+    s.seq = (s.seq || 0) + 1;
+    s.items = [];
+    s.page = 1;
+    s.noMore = false;
+    s.loading = false;
+    s.errors = [];
+    s.searched = true;
+    s.active = true;
+    s.notice = '成人内容已关闭，这类关键词只在开启「成人内容总开关」后可搜索。';
+    render();
+    toast('成人内容已关闭，开启「成人内容总开关」后再搜索这类关键词', true);
+    return;
+  }
+  if (more && s.loading) return;
+  if (more && s.noMore) { toast('没有更多了'); return; }
+  const page = more ? s.page + 1 : 1;
+  const seq = s.seq = (s.seq || 0) + 1;
+  if (!more) { s.items = []; s.page = 1; s.noMore = false; }
+  s.loading = true;
+  s.errors = [];
+  s.notice = '';
+  s.active = true;
+  s.searched = true;
+  render();
+  const plan = zoneSearchPlan();
+  if (!plan.sources.length) {
+    s.loading = false;
+    s.errors = [];
+    s.notice = '当前范围没有可搜索的来源。';
+    render();
+    return;
+  }
+  const seen = new Set(s.items.map(bookKeyOf));
+  const errs = [];
+  let added = 0;
+  let unscoped = 0;
+  await Promise.all(plan.sources.map(async (p) => {
+    try {
+      const rt = getRuntime(p.id);
+      const opts = plan.cat ? { categoryId: plan.cat.id, categoryName: plan.cat.name } : undefined;
+      if (plan.cat && !/categoryId/.test(String(p.script || ''))) unscoped++;
+      const items = opts ? await rt.search(q, page, opts) : await rt.search(q, page);
+      if (seq !== s.seq) return;
+      let n = 0;
+      for (const it of (items || [])) {
+        if (plan.adultOnly) {
+          if (!isAdultBook(it)) continue;
+        } else if (adultBlocked(it)) continue;
+        const k = bookKeyOf(it);
+        if (seen.has(k)) continue;
+        seen.add(k);
+        rememberBook(it);
+        s.items.push(it);
+        n++;
+      }
+      if (n > 0) { added += n; render(); }
+    } catch (e) {
+      if (seq !== s.seq) return;
+      errs.push(p.name + '：' + ((e && e.message) || String(e)));
+    }
+  }));
+  if (seq !== s.seq) return;
+  s.errors = errs;
+  s.page = page;
+  s.loading = false;
+  if (plan.cat && unscoped) s.notice = '当前来源不支持按分类限定搜索，已在该来源内搜索。';
+  if (more && added === 0) s.noMore = true;
+  if (more && added === 0 && !errs.length) toast('没有更多了');
+  render();
+}
+
 async function loadZoneCat(cat, more = false) {
   const z = state.zones;
   let seq = z.loadSeq || 0;
   if (!more) {
+    resetZoneSearch();
     z.cat = cat;
     z.items = [];
     z.page = 1;
@@ -1132,11 +1495,21 @@ async function loadZoneCat(cat, more = false) {
     const rt = getRuntime(cat.sourceId);
     let items = await rt.category(cat.id, page);
     if ((z.loadSeq || 0) !== seq) return; // 已切换 / 关闭分类，丢弃旧结果
-    items = (items || []).filter((it) => {
-      const nsfw = !!it.nsfw;
-      return z.tab === 'r18' ? true : !nsfw;
+    // 分类本身是成人分类时，分类里的条目整体按成人内容处理（标题没有成人词也一样）
+    const catAdult = categoryIsAdult(cat);
+    items = (items || []).map((it) => {
+      if (catAdult && it && !it.nsfw) it.nsfw = true;
+      return it;
     });
-    if (z.tab === 'r18' && !z.cat.nsfw) items = items.filter((it) => it.nsfw);
+    items = items.filter((it) => {
+      const adult = isAdultBook(it);
+      if (!adultAllowed()) return !adult;
+      // 普通分区保持干净，成人内容只放 R18 专区
+      return z.tab === 'r18' ? true : !adult;
+    });
+    if (z.tab === 'r18' && adultAllowed() && z.cat && !catAdult) {
+      items = items.filter((it) => isAdultBook(it));
+    }
     const seen = new Set(z.items.map(bookKeyOf));
     let added = 0;
     for (const it of items) {
@@ -1339,6 +1712,7 @@ async function exportProfile() {
 function applyProfile(data) {
   if (data.settings && typeof data.settings === 'object') {
     settings = { ...DEFAULT_SETTINGS, ...data.settings };
+    if (!Array.isArray(settings.adultSourceIds)) settings.adultSourceIds = [];
     saveSettings();
     queue.setConcurrency(settings.concurrency);
   }
@@ -1370,12 +1744,9 @@ function applyProfile(data) {
     }
   }
   clearRuntimeCache();
-  state.home.items = [];
-  state.zones.inited = false;
-  state.zones.cat = null;
-  state.zones.cats = [];
-  state.downloadRecords = null;
+  resetAdultContentState();
   applyTheme();
+  applyBranding();
 }
 
 async function importProfileFromFile() {
@@ -1435,6 +1806,7 @@ function closeZoneCat() {
   z.noMore = false;
   z.loading = false;
   z.loadSeq = (z.loadSeq || 0) + 1;
+  resetZoneSearch();
   return true;
 }
 
@@ -1443,7 +1815,7 @@ function switchTab(tab) {
   state.view = tab;
   state.params = {};
   // 重新点底部「专区」标签：回到分类列表，不停在上一次打开的分类里
-  if (tab === 'zones') closeZoneCat();
+  if (tab === 'zones') { closeZoneCat(); resetZoneSearch(); }
   render();
   if (tab === 'home' && !state.home.items.length) loadHome(state.home.tab);
   if (tab === 'zones' && !state.zones.inited && !state.zones.loadingCats) loadZoneCats();
@@ -1461,6 +1833,12 @@ function back() {
   }
   // 专区的分类详情：先退回专区分类列表，不直接跳回首页
   if (state.view === 'zones' && closeZoneCat()) {
+    render();
+    return true;
+  }
+  // 专区搜索中按返回：先清掉搜索结果，回到当前分区的分类列表
+  if (state.view === 'zones' && state.zones.search && state.zones.search.active) {
+    resetZoneSearch();
     render();
     return true;
   }
@@ -1523,7 +1901,7 @@ function bookCard(b) {
   const kind = b.kind || 'manga';
   const kindTag = kind === 'novel' ? '<span class="badge kind-novel">小说</span>'
     : (kind === 'anime' ? '<span class="badge kind-anime">动漫</span>' : '');
-  const nsfwTag = b.nsfw ? '<span class="badge kind-r18">R18</span>' : '';
+  const nsfwTag = (b.nsfw || sourceIsNsfw(pm.get(b.sourceId)) || isManualAdultSource(b.sourceId)) ? '<span class="badge kind-r18">R18</span>' : '';
   return '<div class="card" data-act="book" data-key="' + esc(key) + '">'
     + '<div class="cover-wrap"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt="" onerror="this.style.visibility=\'hidden\'">'
     + kindTag + nsfwTag + sourceBadge(b) + '</div>'
@@ -1553,19 +1931,20 @@ function segRow(items, current, act) {
 
 function viewHome() {
   const h = state.home;
+  const items = h.items.filter((it) => !adultBlocked(it));
   const kindLabel = h.kind === 'anime' ? '动漫' : (h.kind === 'novel' ? '小说' : '漫画');
   let body;
-  if (!h.items.length && h.loading) {
+  if (!items.length && h.loading) {
     body = skeleton('正在加载' + kindLabel + (h.tab === 'latest' ? '最新更新' : '热门') + '…');
-  } else if (!h.items.length && h.error) {
+  } else if (!items.length && h.error) {
     body = emptyHtml(h.error, '<button class="btn" data-act="home-refresh">重试</button>');
-  } else if (!h.items.length) {
+  } else if (!items.length) {
     body = emptyHtml('没有拿到' + kindLabel + '内容，检查一下网络或启用更多' + kindLabel + '来源。',
       '<button class="btn" data-act="home-refresh">刷新</button>'
       + '<button class="btn" data-act="nav" data-view="store">看看源商店</button>');
   } else {
     body = (h.error ? '<div class="hint err">' + esc(h.error) + '</div>' : '')
-      + gridHtml(h.items)
+      + gridHtml(items)
       + (h.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="home-more">加载更多</button>');
   }
   const kinds = segRow([['manga', '漫画'], ['anime', '动漫'], ['novel', '小说']], h.kind || 'manga', 'home-kind');
@@ -1576,7 +1955,10 @@ function viewHome() {
       + srcs.map((p) => '<button class="chip' + (h.sourceId === p.id ? ' on' : '') + '" data-act="home-source" data-source="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('')
       + '</div>'
     : '';
-  return '<header class="topbar"><div class="brand">' + esc(APP_NAME) + '</div></header>'
+  return '<header class="topbar home-topbar"><div class="brand home-brand">'
+    + '<img class="brand-logo" src="' + esc(appLogoUrl()) + '" alt="" onerror="this.style.visibility=\'hidden\'">'
+    + '<span class="brand-name">' + esc(appBrandName()) + '</span></div>'
+    + '<div class="home-clock" id="home-clock" aria-label="当前时间">' + homeClockHtml() + '</div></header>'
     + '<div class="searchbar" data-act="nav" data-view="search"><span class="sb-icon">⌕</span> 搜索漫画 / 动漫 / 小说…</div>'
     + kinds
     + srcRow
@@ -1591,18 +1973,20 @@ function viewSearch() {
   const kind = s.kind || 'all';
   const kindLabel = kind === 'manga' ? '漫画' : (kind === 'anime' ? '动漫' : (kind === 'novel' ? '小说' : ''));
   const sources = searchSources(kind);
+  const items = s.items.filter((it) => !adultBlocked(it));
   const errors = s.errors.length ? '<div class="hint err">' + esc(s.errors.join('；')) + '</div>' : '';
   let body;
   if (!sources.length) {
     body = emptyHtml('当前没有启用的' + (kindLabel || '') + '来源。', '<button class="btn" data-act="nav" data-view="store">去源商店</button>');
-  } else if (s.loading && !s.items.length) body = skeleton('搜索中…');
+  } else if (s.loading && !items.length) body = skeleton('搜索中…');
   else if (!s.searched) body = emptyHtml(kind === 'all' ? '输入关键词，在所有启用的来源里一起搜。' : '输入关键词，在启用的' + kindLabel + '来源里搜。');
-  else if (!s.items.length) body = errors + emptyHtml(s.errors.length ? '没有搜到结果。部分来源报错，见上方。' : '没有搜到相关结果。', '');
-  else body = errors + gridHtml(s.items) + (s.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="search-more">加载更多</button>');
-  const historyHtml = searchHistory.length
+  else if (!items.length) body = errors + emptyHtml(s.errors.length ? '没有搜到结果。部分来源报错，见上方。' : '没有搜到相关结果。', '');
+  else body = errors + gridHtml(items) + (s.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="search-more">加载更多</button>');
+  const hist = visibleSearchHistory();
+  const historyHtml = hist.length
     ? '<div class="search-history"><div class="sh-head"><span>搜索历史</span>'
       + '<button class="btn small" data-act="clear-search-history">清空</button></div>'
-      + '<div class="sh-list">' + searchHistory.map((q) =>
+      + '<div class="sh-list">' + hist.map((q) =>
         '<div class="sh-item"><button class="sh-word" data-act="search-history" data-q="' + esc(q) + '">' + esc(q) + '</button>'
         + '<button class="sh-del" data-act="del-search-history" data-q="' + esc(q) + '" aria-label="删除搜索记录">✕</button></div>').join('')
       + '</div></div>'
@@ -1620,40 +2004,86 @@ function viewSearch() {
 
 /* ------------------------------ 专区 ------------------------------ */
 
+function zoneSearchBar() {
+  const z = state.zones;
+  const s = z.search;
+  let ph = '在漫画专区搜索…';
+  if (z.cat) ph = '在「' + (z.cat.name || '分类') + '」中搜索…';
+  else if (z.tab === 'anime') ph = '在动漫专区搜索…';
+  else if (z.tab === 'novel') ph = '在小说专区搜索…';
+  else if (z.tab === 'r18') ph = '在 R18 专区搜索…';
+  return '<div class="zone-search"><form id="zone-search-form" class="search-form">'
+    + '<input id="zone-search-input" class="search-input" type="search" placeholder="' + esc(ph) + '" value="' + esc(s.q || '') + '">'
+    + '<button class="btn primary" type="submit">搜索</button></form></div>';
+}
+
+function zoneSearchBodyHtml() {
+  const z = state.zones;
+  const s = z.search;
+  const q = String(s.q || '').trim();
+  const items = (s.items || []).filter((it) => !adultBlocked(it));
+  let scope;
+  if (z.cat) scope = '在分类「' + (z.cat.name || '') + '」中搜索「' + q + '」';
+  else {
+    const label = z.tab === 'anime' ? '动漫' : (z.tab === 'novel' ? '小说' : (z.tab === 'r18' ? 'R18' : '漫画'));
+    scope = '在' + label + '专区搜索「' + q + '」';
+  }
+  const errHtml = s.errors.length ? '<div class="hint err">' + esc(s.errors.join('；')) + '</div>' : '';
+  const noticeHtml = s.notice ? '<div class="hint">' + esc(s.notice) + '</div>' : '';
+  let body;
+  if (s.loading && !items.length) body = skeleton('搜索中…');
+  else if (!items.length) body = emptyHtml(s.searched ? '没有搜到相关结果。可以换个关键词或换个来源试试。' : '');
+  else {
+    body = gridHtml(items) + (s.loading ? skeleton('加载中…')
+      : (s.noMore ? '<div class="hint">没有更多了</div>' : '<button class="btn wide" data-act="zone-search-more">加载更多</button>'));
+  }
+  return '<div class="hint zone-search-hint">' + esc(scope) + ' · 共 ' + items.length + ' 本'
+    + ' <button class="btn small" data-act="zone-search-clear">清除搜索</button></div>'
+    + errHtml + noticeHtml + body;
+}
+
 function viewZones() {
   const z = state.zones;
   // 关掉成人内容后，若还停留在 R18 分区则自动切回漫画
-  if (z.tab === 'r18' && !settings.showR18) {
+  if (z.tab === 'r18' && !adultAllowed()) {
     z.tab = 'manga';
     z.cat = null;
     z.cats = [];
     z.items = [];
     z.inited = false;
+    resetZoneSearch();
   }
   const tabs = [['manga', '漫画'], ['novel', '小说'], ['anime', '动漫']];
-  if (settings.showR18) tabs.push(['r18', 'R18 专区']);
+  if (adultAllowed()) tabs.push(['r18', 'R18 专区']);
   const seg = segRow(tabs, z.tab, 'zone-tab');
   const animeHint = z.tab === 'anime'
     ? '<div class="hint">公开番剧源按分类聚合 · <button class="btn small" data-act="nav" data-view="anime-health">源测速</button></div>'
     : '';
+  const searchBar = zoneSearchBar();
+  const searching = !!(z.search && z.search.active);
 
+  const cats = z.cats.filter((c) => adultAllowed() || !categoryIsAdult(c));
   if (z.cat) {
+    const items = z.items.filter((it) => !adultBlocked(it));
     let body;
-    if (z.loading && !z.items.length) body = skeleton('加载中…');
-    else if (z.error && !z.items.length) body = emptyHtml('加载失败：' + z.error, '<button class="btn" data-act="zone-reload">重试</button>');
-    else if (!z.items.length) body = emptyHtml('这个分类暂时没有内容。');
+    if (searching) body = zoneSearchBodyHtml();
+    else if (z.loading && !items.length) body = skeleton('加载中…');
+    else if (z.error && !items.length) body = emptyHtml('加载失败：' + z.error, '<button class="btn" data-act="zone-reload">重试</button>');
+    else if (!items.length) body = emptyHtml('这个分类暂时没有内容。');
     else {
-      body = gridHtml(z.items) + (z.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="zone-more">加载更多</button>');
+      body = gridHtml(items) + (z.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="zone-more">加载更多</button>');
     }
     return topbar({ title: z.cat.name, back: true, backAct: 'zone-back', right: '<span class="badge src">' + esc(z.cat.sourceName || '') + '</span>' })
+      + searchBar
       + animeHint
-      + '<div class="hint">' + (z.tab === 'r18' ? 'R18 专区 · ' : '') + '共 ' + z.items.length + ' 本</div>'
+      + (searching ? '' : '<div class="hint">' + (z.tab === 'r18' ? 'R18 专区 · ' : '') + '共 ' + items.length + ' 本</div>')
       + body;
   }
 
   let body = '';
-  if (z.loadingCats && !z.cats.length) body = skeleton('正在加载分类…');
-  else if (!z.cats.length) {
+  if (searching) body = zoneSearchBodyHtml();
+  else if (z.loadingCats && !cats.length) body = skeleton('正在加载分类…');
+  else if (!cats.length) {
     if (z.tab === 'r18') {
       body = emptyHtml('当前来源没有解码出 R18 分类标签。可以：'
         + '① 在设置里确认已开启成人内容；② 安装带 nsfw 标记的来源；'
@@ -1669,7 +2099,7 @@ function viewZones() {
     if (z.catError) body = '<div class="hint err">' + esc(z.catError) + '</div>' + body;
   } else {
     const groups = new Map();
-    for (const c of z.cats) {
+    for (const c of cats) {
       const g = c.sourceName || c.sourceId;
       if (!groups.has(g)) groups.set(g, []);
       groups.get(g).push(c);
@@ -1684,16 +2114,19 @@ function viewZones() {
   return '<header class="topbar"><div class="brand">专区</div>'
     + '<div class="topbar-right"><button class="icon-btn" data-act="nav" data-view="anime-health" title="动漫源测速">⚡</button>'
     + '<button class="icon-btn" data-act="zone-refresh" title="刷新分类">↻</button></div></header>'
-    + seg + animeHint + body;
+    + seg + searchBar + animeHint + body;
 }
 
 /* ------------------------------ 书架 / 历史 / 书签 ------------------------------ */
 
 function viewShelf() {
-  const seg = segRow([['shelf', '书架 ' + Object.keys(shelf).length], ['history', '历史 ' + history.length], ['marks', '书签 ' + marks.length]], state.shelfTab, 'shelf-tab');
+  const shelfList = visibleShelfRecords();
+  const historyList = visibleHistory();
+  const markList = visibleMarks();
+  const seg = segRow([['shelf', '书架 ' + shelfList.length], ['history', '历史 ' + historyList.length], ['marks', '书签 ' + markList.length]], state.shelfTab, 'shelf-tab');
   let body = '';
   if (state.shelfTab === 'shelf') {
-    const list = Object.values(shelf).sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    const list = shelfList;
     if (!list.length) body = emptyHtml('书架还是空的，去首页或专区找一本加进来。');
     else {
       body = '<div class="shelf-list">' + list.map((rec) => {
@@ -1715,9 +2148,9 @@ function viewShelf() {
       }).join('') + '</div>';
     }
   } else if (state.shelfTab === 'history') {
-    if (!history.length) body = emptyHtml('还没有阅读历史。');
+    if (!historyList.length) body = emptyHtml('还没有阅读历史。');
     else {
-      body = '<div class="rows">' + history.map((h) => {
+      body = '<div class="rows">' + historyList.map((h) => {
         if (h.book) rememberBook(h.book);
         const pos = h.totalPages ? '第 ' + Math.min((h.pageIndex || 0) + 1, h.totalPages) + '/' + h.totalPages + ' 页' : (h.ratio ? '读完 ' + Math.round((h.ratio || 0) * 100) + '%' : '');
         return '<div class="row" data-act="open-history" data-key="' + esc(h.key) + '">'
@@ -1731,9 +2164,9 @@ function viewShelf() {
         + '<button class="btn wide danger" data-act="clear-history">清空历史</button>';
     }
   } else {
-    if (!marks.length) body = emptyHtml('还没有书签。阅读时点右上角「书签」就能标记。');
+    if (!markList.length) body = emptyHtml('还没有书签。阅读时点右上角「书签」就能标记。');
     else {
-      body = '<div class="rows">' + marks.map((m) => {
+      body = '<div class="rows">' + markList.map((m) => {
         if (m.book) rememberBook(m.book);
         const pos = m.total ? '第 ' + Math.min((m.pageIndex || 0) + 1, m.total) + '/' + m.total + ' 页' : (m.ratio ? '进度 ' + Math.round((m.ratio || 0) * 100) + '%' : '');
         return '<div class="row" data-act="open-mark" data-id="' + esc(m.id) + '">'
@@ -1767,8 +2200,8 @@ function viewMe() {
   ];
   return '<header class="topbar"><div class="brand">我的</div></header>'
     + '<div class="card-block">'
-    + '<div class="profile"><div class="avatar"><img src="img/avatar.png" alt=""></div><div class="profile-info"><div class="profile-name">本地用户档案</div>'
-    + '<div class="profile-sub">书架 ' + Object.keys(shelf).length + ' · 历史 ' + history.length + ' · 书签 ' + marks.length + '</div>'
+    + '<div class="profile"><div class="avatar"><img src="' + esc(appLogoUrl()) + '" alt=""></div><div class="profile-info"><div class="profile-name">本地用户档案</div>'
+    + '<div class="profile-sub">书架 ' + visibleShelfRecords().length + ' · 历史 ' + visibleHistory().length + ' · 书签 ' + visibleMarks().length + '</div>'
     + '<div class="profile-sub">存储 ' + esc(storageText) + '</div></div></div>'
     + '</div>'
     + '<div class="menu">' + items.map(([v, t, s]) =>
@@ -1784,6 +2217,11 @@ function viewDetail() {
   const d = state.detail;
   const b = d.book;
   if (!b) return topbar({ title: '详情', back: true }) + emptyHtml('没有书');
+  if (adultBlocked(b)) {
+    return topbar({ title: '详情', back: true })
+      + emptyHtml('成人内容已关闭。开启「设置 → 成人内容总开关」后再查看。',
+        '<button class="btn primary" data-act="nav" data-view="settings">去设置</button>');
+  }
   rememberBook(b);
   const key = bookKeyOf(b);
   const onShelf = !!shelf[key];
@@ -1858,7 +2296,9 @@ function viewDetail() {
 /* ------------------------------ 下载管理 ------------------------------ */
 
 function dlTaskListHtml() {
-  const tasks = [...dlTasks.values()].sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+  const tasks = [...dlTasks.values()]
+    .filter((t) => t && !(t.book && adultBlocked(t.book)))
+    .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
   if (!tasks.length) return '<div class="hint">没有下载任务。</div>';
   return tasks.map((t) => {
     const total = t.total || 0;
@@ -1876,7 +2316,8 @@ function viewDownloads() {
     refreshDownloadRecords();
     return topbar({ title: '下载管理', back: true }) + skeleton('读取已下载章节…');
   }
-  const recs = state.downloadRecords;
+  const allRecs = state.downloadRecords || [];
+  const recs = visibleDownloads();
   const groups = new Map();
   for (const r of recs) {
     const g = r.mangaKey || (r.sourceId + '\u241f' + r.mangaId);
@@ -1901,22 +2342,30 @@ function viewDownloads() {
     + '<div class="block"><div class="block-title">任务 <span id="task-summary" class="hint">' + esc(taskSummary()) + '</span></div>'
     + '<div id="dl-task-list">' + dlTaskListHtml() + '</div></div>'
     + '<div class="block"><div class="block-title">已下载章节</div>' + doneHtml + '</div>'
-    + (recs.length ? '<button class="btn wide danger" data-act="dl-clear">清空全部下载</button>' : '');
+    + (allRecs.length ? '<button class="btn wide danger" data-act="dl-clear">清空全部下载</button>' : '');
 }
 
 /* ------------------------------ 漫画源 ------------------------------ */
 
 function viewSources() {
-  const list = pm.list();
+  // 成人内容总开关关闭时，成人类来源在管理列表里也隐藏
+  const list = pm.list().filter((p) => adultAllowed() || !sourceIsNsfw(p));
   const html = list.map((p) => {
     const kindName = p.kind === 'anime' ? '动漫' : (p.kind === 'novel' ? '小说' : '漫画');
     const kindLabel = kindName + (p.builtin ? ' · 内置' : '');
+    const marked = isManualAdultSource(p.id);
+    const adult = sourceIsNsfw(p);
+    const adultBtn = marked
+      ? '<button class="btn small" data-act="src-nsfw" data-id="' + esc(p.id) + '">取消成人标记</button>'
+      : (adult ? '' : '<button class="btn small" data-act="src-nsfw" data-id="' + esc(p.id) + '">单独屏蔽（含成人内容）</button>');
     return '<div class="src-item">'
       + '<div class="src-head"><b class="ellipsis">' + esc(p.name) + '</b>'
       + '<button class="switch' + (p.enabled ? ' on' : '') + '" data-act="src-toggle" data-id="' + esc(p.id) + '" aria-label="启用"><i></i></button></div>'
-      + '<div class="src-meta">' + esc(kindLabel) + ' · v' + esc(p.version || '') + (p.nsfw ? ' · NSFW' : '') + (p.author ? ' · ' + esc(p.author) : '') + '</div>'
+      + '<div class="src-meta">' + esc(kindLabel) + ' · v' + esc(p.version || '') + (adult ? ' · NSFW' : '') + (p.author ? ' · ' + esc(p.author) : '') + '</div>'
       + (p.description ? '<div class="src-desc">' + esc(p.description) + '</div>' : '')
+      + (adult ? '<div class="hint">此来源仅在「成人内容总开关」开启后显示。</div>' : '')
       + '<div class="src-actions">'
+      + adultBtn
       + '<button class="btn small" data-act="src-edit" data-id="' + esc(p.id) + '">编辑</button>'
       + '<button class="btn small" data-act="src-share" data-id="' + esc(p.id) + '">分享码</button>'
       + '<button class="btn small" data-act="src-export" data-id="' + esc(p.id) + '">导出</button>'
@@ -1943,14 +2392,15 @@ function viewStore() {
   if (state.storeLoading && !state.storeItems) body = skeleton('加载商店列表…');
   else if (!state.storeItems) body = skeleton('加载商店列表…');
   else {
+    const storeItems = state.storeItems.filter((it) => adultAllowed() || !storeItemIsNsfw(it));
     body = (state.storeError ? '<div class="hint err">' + esc(state.storeError) + '</div>' : '')
-      + state.storeItems.map((it) => {
+      + storeItems.map((it) => {
         const installed = !!pm.get(it.id);
         const on = active.has(it.id);
         return '<div class="src-item">'
           + '<div class="src-head"><b class="ellipsis">' + esc(it.name) + '</b>'
           + '<button class="btn small ' + (on ? 'on' : 'primary') + '" data-act="store-install" data-id="' + esc(it.id) + '">' + (on ? '已启用' : installed ? '启用' : '安装') + '</button></div>'
-          + '<div class="src-meta">' + (it.kind === 'anime' ? '动漫' : (it.kind === 'novel' ? '小说' : '漫画')) + ' · v' + esc(it.version || '') + (it.nsfw ? ' · NSFW' : '') + (it.remote ? ' · 远程' : ' · 内置') + '</div>'
+          + '<div class="src-meta">' + (it.kind === 'anime' ? '动漫' : (it.kind === 'novel' ? '小说' : '漫画')) + ' · v' + esc(it.version || '') + (storeItemIsNsfw(it) ? ' · NSFW' : '') + (it.remote ? ' · 远程' : ' · 内置') + '</div>'
           + (it.description ? '<div class="src-desc">' + esc(it.description) + '</div>' : '')
           + '</div>';
       }).join('');
@@ -1981,6 +2431,8 @@ function viewSettings() {
       + '<input class="inp mono" data-theme-hex value="' + esc(customHex) + '" maxlength="7" placeholder="#7c5cff" spellcheck="false" aria-label="主题色十六进制">'
       + '</div>' : '';
   const novelThemeVal = (settings.novelTheme === 'dark' || settings.novelTheme === 'light') ? settings.novelTheme : 'auto';
+  const rateVal = Number(settings.playbackRate) || 1;
+  const logoCustom = !!settings.customLogo;
   return topbar({ title: '设置', back: true })
     + '<div class="block"><div class="block-title">外观</div>'
     + '<div class="set-row col"><div><b>主题</b><small>黑白切换：黑（深色）/ 白（浅色），也可以跟随系统</small></div>'
@@ -1989,10 +2441,20 @@ function viewSettings() {
     + '<div class="theme-swatches">' + swatches + '</div>' + customRow + '</div>'
     + '</div>'
 
+    + '<div class="block"><div class="block-title">定制</div>'
+    + '<div class="set-row col"><div><b>软件图片</b><small>显示在首页标题、我的头像与应用图标上；支持相册图片，自动缩到 256px 以内</small></div>'
+    + '<div class="logo-pick-row"><div class="logo-preview"><img src="' + esc(appLogoUrl()) + '" alt=""></div>'
+    + '<button class="btn" data-act="pick-logo">更换图片</button>'
+    + (logoCustom ? '<button class="btn" data-act="reset-logo">恢复默认</button>' : '')
+    + '</div></div>'
+    + '<div class="set-row col"><div><b>软件名称</b><small>显示在首页标题；留空用默认「' + esc(APP_NAME) + '」</small></div>'
+    + '<input class="inp" type="text" maxlength="16" placeholder="' + esc(APP_NAME) + '" value="' + esc(settings.customName || '') + '" data-set="customName"></div>'
+    + '</div>'
+
     + '<div class="block">'
     + '<div class="block-title">成人内容</div>'
-    + '<div class="set-row"><div><b>显示 R18 专区</b><small>开启后「专区」出现漫画 / 小说 R18 分区</small></div>'
-    + '<button class="switch' + (settings.showR18 ? ' on' : '') + '" data-act="toggle-r18" aria-label="成人内容"><i></i></button></div>'
+    + '<div class="set-row"><div><b>成人内容总开关</b><small>关闭后：首页、搜索、专区、书架、历史与下载都不显示成人内容，所有普通来源里的成人条目与成人分类也会被过滤；开启后才会出现成人来源与 R18 专区。可在「漫画源与插件」把某个来源单独屏蔽（仅总开关开启时显示）</small></div>'
+    + '<button class="switch' + (settings.showR18 ? ' on' : '') + '" data-act="toggle-r18" aria-label="成人内容总开关"><i></i></button></div>'
     + '</div>'
 
     + '<div class="block"><div class="block-title">阅读</div>'
@@ -2010,6 +2472,18 @@ function viewSettings() {
     + '</select></div>'
     + '<div class="set-row"><div><b>同时下载章节数</b><small>1~6</small></div>'
     + '<input class="num" type="number" min="1" max="6" value="' + (Number(settings.concurrency) || 3) + '" data-set="concurrency" data-type="number"></div>'
+    + '</div>'
+
+    + '<div class="block"><div class="block-title">播放</div>'
+    + '<div class="set-row"><div><b>自动连播下一集</b><small>播完本集后自动播放下一集</small></div>'
+    + '<input class="chk" type="checkbox" data-set="autoNext"' + (settings.autoNext !== false ? ' checked' : '') + '></div>'
+    + '<div class="set-row"><div><b>记住播放位置</b><small>再次打开同一集时自动续播</small></div>'
+    + '<input class="chk" type="checkbox" data-set="resumePlay"' + (settings.resumePlay !== false ? ' checked' : '') + '></div>'
+    + '<div class="set-row"><div><b>播放倍速</b><small>播放器里也能随时切换</small></div>'
+    + '<select class="sel" data-set="playbackRate" data-type="number">'
+    + [[0.5, '0.5x'], [0.75, '0.75x'], [1, '1x'], [1.25, '1.25x'], [1.5, '1.5x'], [2, '2x']]
+      .map(([v, t]) => '<option value="' + v + '"' + (Math.abs(rateVal - v) < 0.001 ? ' selected' : '') + '>' + t + '</option>').join('')
+    + '</select></div>'
     + '</div>'
 
     + '<div class="block"><div class="block-title">插件与网络</div>'
@@ -2045,7 +2519,7 @@ function viewMigrate() {
 /* ------------------------------ 动漫源测速 ------------------------------ */
 
 function animeHealthList() {
-  return pm.list().filter((p) => (p.kind || 'manga') === 'anime');
+  return pm.list().filter((p) => (p.kind || 'manga') === 'anime' && (adultAllowed() || !sourceIsNsfw(p)));
 }
 
 function healthStatusOf(h) {
@@ -2235,6 +2709,29 @@ async function handleAction(act, el) {
       render();
       return;
     }
+    case 'pick-logo': {
+      const files = await pickFile('image/*', false);
+      if (!files || !files.length) return;
+      try {
+        const dataUrl = await readImageToDataUrl(files[0], 256);
+        settings.customLogo = dataUrl;
+        saveSettings();
+        applyBranding();
+        render();
+        toast('已更换软件图片');
+      } catch (e) {
+        toast('图片处理失败：' + ((e && e.message) || e), true);
+      }
+      return;
+    }
+    case 'reset-logo': {
+      settings.customLogo = '';
+      saveSettings();
+      applyBranding();
+      render();
+      toast('已恢复默认图片');
+      return;
+    }
     case 'book': {
       const b = BOOKS.get(el.dataset.key);
       if (b) openDetail(b);
@@ -2328,11 +2825,13 @@ async function handleAction(act, el) {
       state.zones.cats = [];
       state.zones.inited = false;
       state.zones.items = [];
+      resetZoneSearch();
       loadZoneCats(true);
       return;
     case 'zone-refresh':
       state.zones.inited = false;
       state.zones.cat = null;
+      resetZoneSearch();
       loadZoneCats(true);
       return;
     case 'zone-cat': {
@@ -2345,6 +2844,13 @@ async function handleAction(act, el) {
       return;
     case 'zone-more':
       if (state.zones.cat) loadZoneCat(state.zones.cat, true);
+      return;
+    case 'zone-search-more':
+      loadZoneSearch(true);
+      return;
+    case 'zone-search-clear':
+      resetZoneSearch();
+      render();
       return;
     case 'kw-search':
       state.search.q = el.dataset.kw || '';
@@ -2480,7 +2986,13 @@ async function handleAction(act, el) {
     }
     case 'dl-export': {
       const rec = (state.downloadRecords || []).find((r) => r.key === el.dataset.key);
-      if (rec) exportChapterRecord(rec);
+      if (rec) {
+        if (adultAllowed() === false && isAdultDownload(rec)) {
+          toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+          return;
+        }
+        exportChapterRecord(rec);
+      }
       return;
     }
     case 'dl-del': {
@@ -2521,25 +3033,19 @@ async function handleAction(act, el) {
       if (settings.showR18) {
         settings.showR18 = false;
         saveSettings();
-        state.zones.inited = false;
-        if (state.zones.tab === 'r18') {
-          state.zones.tab = 'manga';
-          state.zones.cat = null;
-          state.zones.cats = [];
-          state.zones.items = [];
-        }
-        toast('已关闭成人内容');
+        resetAdultContentState();
+        toast('已关闭成人内容总开关');
         render();
         return;
       }
       const ok = await sheetConfirm('开启成人内容',
-        '<p>开启后，「专区」会出现 R18 分区（漫画 / 小说各自按题材分类）。</p><p>继续代表你确认已年满 18 周岁。</p>',
+        '<p>开启后，成人内容总开关打开：首页、搜索、专区会出现成人内容与成人来源，并显示 R18 分区。</p><p>继续代表你确认已年满 18 周岁。</p>',
         '我已满 18 岁，开启', '取消');
       if (!ok) return;
       settings.showR18 = true;
       saveSettings();
-      state.zones.inited = false;
-      toast('已开启 R18 专区');
+      resetAdultContentState();
+      toast('已开启成人内容总开关');
       render();
       return;
     }
@@ -2553,6 +3059,25 @@ async function handleAction(act, el) {
         actions: [{ text: '知道了', primary: true, onClick: () => closeSheet() }],
       });
       return;
+    case 'src-nsfw': {
+      const id = el.dataset.id;
+      const p = pm.get(id);
+      if (!p) return;
+      const list = Array.isArray(settings.adultSourceIds) ? settings.adultSourceIds.slice() : [];
+      const marked = list.indexOf(id) >= 0;
+      if (marked) {
+        settings.adultSourceIds = list.filter((x) => x !== id);
+        toast('已取消成人内容标记：' + p.name);
+      } else {
+        list.push(id);
+        settings.adultSourceIds = list;
+        toast('已单独屏蔽：' + p.name + '，仅成人内容总开关开启时显示');
+      }
+      saveSettings();
+      resetAdultContentState();
+      render();
+      return;
+    }
     case 'src-toggle': {
       const p = pm.get(el.dataset.id);
       if (!p) return;
@@ -2675,6 +3200,12 @@ document.addEventListener('submit', (e) => {
     state.search.searched = false;
     loadSearch(false);
   }
+  if (e.target && e.target.id === 'zone-search-form') {
+    e.preventDefault();
+    const inp = document.getElementById('zone-search-input');
+    state.zones.search.q = inp ? inp.value : '';
+    loadZoneSearch(false);
+  }
 });
 
 document.addEventListener('change', (e) => {
@@ -2703,6 +3234,7 @@ document.addEventListener('change', (e) => {
     settings[k] = v;
     saveSettings();
     if (k === 'concurrency') queue.setConcurrency(settings.concurrency);
+    if (k === 'customName') applyBranding();
     toast('已保存');
     render();
   }
@@ -2731,6 +3263,8 @@ function boot() {
   for (const h of history) if (h && h.book) rememberBook(h.book);
   for (const m of marks) if (m && m.book) rememberBook(m.book);
   applyTheme();
+  applyBranding();
+  startClock();
   try {
     if (window.matchMedia) {
       const mq = window.matchMedia('(prefers-color-scheme: dark)');

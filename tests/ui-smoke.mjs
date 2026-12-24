@@ -312,7 +312,7 @@ await click('[data-act="tab"][data-tab="me"]');
 await sleep(300);
 await click('[data-act="nav"][data-view="settings"]');
 await sleep(400);
-await check('设置页渲染成人内容开关', async () => (await text()).includes('显示 R18 专区'));
+await check('设置页渲染成人内容总开关', async () => (await text()).includes('成人内容总开关'));
 
 // 外观主题：黑白切换 + 主题色自定义
 await check('设置页渲染外观选项', async () => {
@@ -407,6 +407,40 @@ await check('重新点专区标签回到分类列表（不停留在上一个分�
   return t.includes('示例分类') && noCat;
 });
 
+// 专区搜索：分区内搜索 → 清除 → 分类内搜索
+await send('Network.emulateNetworkConditions', { offline: true, latency: 0, downloadThroughput: 0, uploadThroughput: 0 });
+await check('专区页有搜索框', async () => (await ev("!!document.getElementById('zone-search-input')")) === true);
+const submitZoneSearch = async (kw) => {
+  await ev(`(function(){var i=document.getElementById('zone-search-input'); if(!i) return false; i.value=${JSON.stringify(kw)}; var f=document.getElementById('zone-search-form'); f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); return true;})()`);
+  await waitFor("document.body.innerText.includes('专区搜索「') || document.body.innerText.includes('中搜索「')", 10000);
+};
+await submitZoneSearch('南宫');
+await check('专区搜索命中离线示例并显示搜索范围', async () => {
+  const ok = await waitFor("!!document.querySelector('.card') && document.body.innerText.includes('南宫示例')", 15000);
+  const t = await text();
+  return ok && t.includes('在漫画专区搜索「南宫」');
+});
+await click('[data-act="zone-search-clear"]');
+await sleep(300);
+await check('清除专区搜索回到分类列表', async () => {
+  const t = await text();
+  const val = await ev("(document.getElementById('zone-search-input')||{}).value||''");
+  return !t.includes('在漫画专区搜索「') && t.includes('示例分类') && val === '';
+});
+await click('[data-act="zone-cat"][data-source="demo.offline"][data-cat="demo"]');
+await sleep(600);
+await check('分类页有当前分类的搜索框', async () => {
+  const ph = await ev("(document.getElementById('zone-search-input')||{}).placeholder||''");
+  return ph.includes('示例分类');
+});
+await submitZoneSearch('南宫');
+await check('分类内搜索可用并提示来源不支持限定分类', async () => {
+  const ok = await waitFor("!!document.querySelector('.card') && document.body.innerText.includes('在分类「示例分类」中搜索「南宫」')", 15000);
+  const t = await text();
+  return ok && t.includes('当前来源不支持按分类限定搜索') && t.includes('南宫示例');
+});
+await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
+
 // 首页来源选择可切回「全部来源」
 await click('[data-act="tab"][data-tab="home"]');
 await sleep(300);
@@ -415,6 +449,54 @@ await sleep(250);
 await check('首页可切回全部来源', async () => {
   const on = await ev("(document.querySelector('[data-act=\"home-source\"].on')||{}).dataset.source");
   return on === '';
+});
+
+// 成人内容总开关：开启时成人来源可出现在首页；关闭后首页 / 搜索 / 专区全部隐藏
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await check('总开关开启时首页来源条出现成人类来源', async () => {
+  return await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"jm\"]')");
+});
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="settings"]');
+await sleep(350);
+await click('[data-act="toggle-r18"]');
+await sleep(350);
+await check('关闭成人内容总开关写入设置', async () => {
+  const s = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').showR18");
+  return s === false;
+});
+await click('[data-act="back"]');
+await sleep(200);
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(350);
+await check('总开关关闭时首页不再出现成人类来源', async () => {
+  const has = await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"jm\"]')");
+  const labels = await ev("[].slice.call(document.querySelectorAll('[data-act=\"home-source\"]')).map(function(b){return b.textContent;})");
+  return !has && !labels.some(function(x){ return /禁漫|绅士|Nhentai|E-Hentai/.test(x); });
+});
+await click('[data-act="tab"][data-tab="zones"]');
+await sleep(350);
+await check('总开关关闭时专区不显示 R18 分区', async () => {
+  const tabs = await ev("[].slice.call(document.querySelectorAll('[data-act=\"zone-tab\"]')).map(function(b){return b.textContent;})");
+  return Array.isArray(tabs) && tabs.indexOf('R18 专区') < 0;
+});
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await click('[data-act="nav"][data-view="search"]');
+await sleep(350);
+await check('总开关关闭时搜索范围排除成人来源', async () => {
+  const t = await text();
+  const expect = await ev("(function(){var m=JSON.parse(localStorage.getItem('ng.plugins.v1')||'{}');return Object.values(m).filter(function(r){var p=r.plugin;if(typeof p==='string'){try{p=JSON.parse(p);}catch(e){p={};}}return r.enabled!==false && !(p&&p.nsfw);}).length;})()");
+  return t.includes('当前启用 ' + expect + ' 个来源');
+});
+await ev(`(function(){var i=document.getElementById('search-input'); if(!i) return false; i.value='R18'; var f=document.getElementById('search-form'); f.dispatchEvent(new Event('submit',{bubbles:true,cancelable:true})); return true;})()`);
+await sleep(300);
+await check('总开关关闭时成人关键词搜索被拦截', async () => {
+  const t = await text();
+  const cards = await ev("document.querySelectorAll('.card').length");
+  return t.includes('成人内容已关闭') && cards === 0;
 });
 
 // 播放器横屏全屏按钮：CSS 全屏 class + 原生桥调用
@@ -430,6 +512,19 @@ await ev(`(async function(){
 })()`);
 await sleep(300);
 await check('播放器有横屏全屏按钮', async () => (await ev("!!document.getElementById('ap-fs-btn')")) === true);
+await check('播放器自带自定义控制条与手势层', async () => {
+  return (await ev("!!document.getElementById('ap-progress') && !!document.getElementById('ap-toggle') && !!document.getElementById('ap-speed-btn') && !!document.getElementById('ap-tip')")) === true;
+});
+await click('[data-ap="speed"]');
+await sleep(150);
+await check('播放器倍数面板可切换并写入 video 速率', async () => {
+  const panel = await ev("!(document.getElementById('ap-panel')||{}).hidden");
+  const item = await ev("!!document.querySelector('[data-ap=\"sp\"][data-val=\"1.5\"]')");
+  if (!panel || !item) return false;
+  await click('[data-ap="sp"][data-val="1.5"]');
+  await sleep(150);
+  return (await ev("document.getElementById('ap-video').playbackRate")) === 1.5;
+});
 await ev("document.getElementById('ap-fs-btn').click()");
 await sleep(300);
 await check('点击全屏后播放器铺满并通知原生横屏', async () => {
@@ -447,6 +542,94 @@ await check('退出全屏恢复竖屏布局', async () => {
 });
 await ev("(function(){ if(window.__testPlayer) window.__testPlayer.close(); delete window.__testPlayer; delete window.Native; return true; })()");
 await sleep(200);
+
+// 首页时钟 / 定制图片 / 单独屏蔽来源
+if (!(await ev("!!document.querySelector('[data-act=\"tab\"][data-tab=\"home\"]')"))) {
+  await click('[data-act="back"]');
+  await sleep(300);
+}
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await check('首页顶栏显示当前时间', async () => {
+  const tx = await ev("(document.getElementById('home-clock')||{}).textContent||''");
+  return /\d{2}:\d{2}:\d{2}/.test(tx);
+});
+await check('首页时钟每秒更新', async () => {
+  const a = await ev("(document.getElementById('home-clock')||{}).textContent||''");
+  await sleep(2100);
+  const b = await ev("(document.getElementById('home-clock')||{}).textContent||''");
+  return !!a && a !== b;
+});
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="settings"]');
+await sleep(350);
+await check('设置页有定制图片与软件名称', async () => {
+  return (await ev("!!document.querySelector('[data-act=\"pick-logo\"]')")) && (await ev("!!document.querySelector('[data-set=\"customName\"]')"));
+});
+await click('[data-act="pick-logo"]');
+await sleep(200);
+await ev(`(function(){
+  const bin = atob('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=');
+  const arr = new Uint8Array(bin.length); for (let i = 0; i < bin.length; i++) arr[i] = bin.charCodeAt(i);
+  const f = new File([arr], 'logo.png', { type: 'image/png' });
+  const dt = new DataTransfer(); dt.items.add(f);
+  const inp = document.getElementById('file-picker');
+  inp.files = dt.files;
+  inp.dispatchEvent(new Event('change', { bubbles: true }));
+  return true;
+})()`);
+await sleep(1200);
+await check('更换软件图片写入设置', async () => {
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').customLogo||''");
+  return saved.startsWith('data:image/');
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await check('更换后的软件图片显示在首页', async () => {
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').customLogo||''");
+  const src = await ev("(function(){var el=document.querySelector('.home-brand .brand-logo'); return el ? el.getAttribute('src') : '';})()");
+  return saved.startsWith('data:image/') && src === saved;
+});
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="settings"]');
+await sleep(300);
+await ev(`(function(){var el=document.querySelector('[data-set="customName"]'); if(!el) return false; el.value='测试改名'; el.dispatchEvent(new Event('change',{bubbles:true})); return true;})()`);
+await sleep(350);
+await check('自定义软件名称写入设置并更新标题', async () => {
+  const saved = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').customName");
+  const title = await ev("document.title");
+  return saved === '测试改名' && title === '测试改名';
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await check('自定义软件名称显示在首页', async () => {
+  return (await ev("(document.querySelector('.home-brand .brand-name')||{}).textContent")) === '测试改名';
+});
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="sources"]');
+await sleep(300);
+await check('来源管理提供单独屏蔽按钮', async () => (await ev("!!document.querySelector('[data-act=\"src-nsfw\"][data-id=\"manhuagui\"]')")) === true);
+await click('[data-act="src-nsfw"][data-id="manhuagui"]');
+await sleep(350);
+await check('单独屏蔽来源后写入设置且从列表隐藏', async () => {
+  const list = await ev("JSON.parse(localStorage.getItem('ng.settings.v1')||'{}').adultSourceIds||[]");
+  const still = await ev("!!document.querySelector('.src-item [data-act=\"src-nsfw\"][data-id=\"manhuagui\"]')");
+  return Array.isArray(list) && list.indexOf('manhuagui') >= 0 && !still;
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(300);
+await check('被单独屏蔽的来源不出现在首页来源条', async () => {
+  return !(await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"manhuagui\"]')"));
+});
 
 await check('无 JS 运行时异常', async () => errors.filter((e) => e.startsWith('EXC')).length === 0);
 

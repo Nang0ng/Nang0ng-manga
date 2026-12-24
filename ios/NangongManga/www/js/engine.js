@@ -4,7 +4,7 @@
 //   小说：{ search, hot?, latest?, categories?, category?, chapters, content }
 import {
   encodeShareCode, encodePackShareCode, decodeAny, serializePlugin,
-  validatePlugin, classifyNsfw, isNsfwText, PLUGIN_SCHEMA, PACK_SCHEMA,
+  validatePlugin, classifyNsfw, isNsfwLabel, PLUGIN_SCHEMA, PACK_SCHEMA,
 } from './core.js';
 import { EXTRA_BUILTINS } from './sources.js';
 import { ANIME_BUILTINS } from './anime-sources.js';
@@ -1049,6 +1049,10 @@ export class PluginManager {
         if ((cur.plugin.kind || 'manga') !== (b.kind || 'manga')) { cur.plugin.kind = b.kind || 'manga'; metaChanged = true; }
         if (cur.plugin.name !== b.name) { cur.plugin.name = b.name; metaChanged = true; }
         if (metaChanged) changed = true;
+      } else if (b.nsfw && !cur.plugin.nsfw) {
+        // 旧记录丢了 builtin 标记时也不能丢掉成人标记：否则成人源会被当成普通源显示
+        cur.plugin.nsfw = true;
+        changed = true;
       }
       // 内置源升级：替换脚本与默认配置，保留启用状态与自定义配置
       // （旧版默认 baseUrl 指向已失效/空壳的 api 站，直接换成新版默认线路）
@@ -1180,9 +1184,9 @@ export function createRuntime(plugin, ctx) {
 
   return {
     kind,
-    async search(keyword, page = 1) {
+    async search(keyword, page = 1, opts) {
       if (typeof impl.search !== 'function') throw new Error(plugin.name + ' 不支持搜索');
-      return normalizeSearch(await impl.search(keyword, page), plugin);
+      return normalizeSearch(await impl.search(keyword, page, opts || undefined), plugin);
     },
     async hot(page = 1) {
       return normalizeSearch(await call('hot', page), plugin);
@@ -1260,7 +1264,7 @@ export function normalizeCategories(raw, plugin) {
   return asArray(raw).map((c, i) => ({
     id: String(c && c.id !== undefined ? c.id : 'cat-' + i),
     name: String((c && c.name) || '分类 ' + (i + 1)),
-    nsfw: !!(c && c.nsfw) || isNsfwText((c && c.name) || '') || !!plugin.nsfw,
+    nsfw: !!(c && c.nsfw) || isNsfwLabel((c && c.name) || '') || !!plugin.nsfw,
     sourceId: plugin.id,
     sourceName: plugin.name,
     kind: plugin.kind || 'manga',
