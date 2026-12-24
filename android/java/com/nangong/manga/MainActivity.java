@@ -14,6 +14,7 @@ import android.os.Bundle;
 import android.os.Environment;
 import android.provider.MediaStore;
 import android.util.Base64;
+import android.view.KeyEvent;
 import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
@@ -66,6 +67,7 @@ public class MainActivity extends Activity {
     private WebChromeClient.CustomViewCallback customViewCallback;
     private boolean lightTheme = false;
     private boolean nativeFullscreen = false;
+    private boolean volumeKeyNav = false; // 漫画 / 小说阅读器打开且启用时接管音量键
 
     /* ------------------------- 代理缓存（磁盘 LRU + 内存 LRU） ------------------------- */
     private static final long CACHE_TTL_IMAGE = 7L * 24 * 3600 * 1000; // 图片 7 天
@@ -139,6 +141,11 @@ public class MainActivity extends Activity {
                 } catch (Exception ignored) {
                 }
                 return true;
+            }
+
+            @Override
+            public void onPageStarted(WebView view, String url, android.graphics.Bitmap favicon) {
+                volumeKeyNav = false; // 页面重载后等待阅读器重新申请接管
             }
         });
 
@@ -227,6 +234,28 @@ public class MainActivity extends Activity {
     @Override
     public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
         super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+    }
+
+    @Override
+    public boolean onKeyDown(int keyCode, KeyEvent event) {
+        if (volumeKeyNav && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            if (event.getRepeatCount() == 0 && webView != null) {
+                final String dir = keyCode == KeyEvent.KEYCODE_VOLUME_UP ? "up" : "down";
+                webView.evaluateJavascript(
+                        "(function(){try{return (window.__onVolumeKey && window.__onVolumeKey('" + dir + "'))||'0';}catch(e){return '0';}})()",
+                        null);
+            }
+            return true;
+        }
+        return super.onKeyDown(keyCode, event);
+    }
+
+    @Override
+    public boolean onKeyUp(int keyCode, KeyEvent event) {
+        if (volumeKeyNav && (keyCode == KeyEvent.KEYCODE_VOLUME_UP || keyCode == KeyEvent.KEYCODE_VOLUME_DOWN)) {
+            return true;
+        }
+        return super.onKeyUp(keyCode, event);
     }
 
     @Override
@@ -920,6 +949,17 @@ public class MainActivity extends Activity {
                 @Override
                 public void run() {
                     if (webView != null) webView.setKeepScreenOn(on);
+                }
+            });
+        }
+
+        /** 漫画 / 小说阅读器打开且启用音量键控制时，由前端调用开启；关闭阅读器或禁用时传 false */
+        @JavascriptInterface
+        public void setVolumeKeyNav(final boolean on) {
+            runOnUiThread(new Runnable() {
+                @Override
+                public void run() {
+                    volumeKeyNav = on;
                 }
             });
         }

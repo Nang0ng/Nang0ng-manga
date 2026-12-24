@@ -474,6 +474,359 @@ export function htmlNovelSource(ctx) {
     return chapterText(extractDiv(html, 'content'));
   }
 
+  /* ============================== 2kzw（爱看中文） ============================== */
+
+  function parse2kzwList(html) {
+    const out = [];
+    const seen = {};
+    const s = String(html || '');
+    const re = /<div class="item">([\s\S]*?)<\/dl>\s*<\/div>/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const b = m[1];
+      const idm = b.match(/href="\/xs\/(\d+)\.html"/);
+      if (!idm || seen[idm[1]]) continue;
+      seen[idm[1]] = 1;
+      const ti = b.match(/<dt>[\s\S]*?<a[^>]*href="\/xs\/\d+\.html"[^>]*>([\s\S]*?)<\/a>/);
+      const au = b.match(/<span class="blue">([\s\S]*?)<\/span>/);
+      const im = b.match(/<img[^>]*src="([^"]+)"/);
+      const de = b.match(/<dd class="info">([\s\S]*?)<\/dd>/);
+      out.push({
+        id: idm[1],
+        title: ti ? text(ti[1]) : '',
+        author: au ? text(au[1]) : '',
+        cover: im ? absUrl(im[1]) : '',
+        description: de ? text(de[1]) : '',
+        tags: [],
+      });
+    }
+    const re2 = /<div class="shu_box">([\s\S]*?)<\/p>\s*<\/div>\s*<\/div>/g;
+    while ((m = re2.exec(s))) {
+      const b = m[1];
+      const idm = b.match(/href="\/xs\/(\d+)\.html"/);
+      if (!idm || seen[idm[1]]) continue;
+      seen[idm[1]] = 1;
+      const ti = b.match(/<h4[\s\S]*?<a[^>]*href="\/xs\/\d+\.html"[^>]*>([\s\S]*?)<\/a>/);
+      const im = b.match(/<img[^>]*src="([^"]+)"/);
+      const de = b.match(/<p>([\s\S]*?)<\/p>/);
+      out.push({
+        id: idm[1],
+        title: ti ? text(ti[1]) : '',
+        author: '',
+        cover: im ? absUrl(im[1]) : '',
+        description: de ? text(de[1]) : '',
+        tags: [],
+      });
+    }
+    return dedupe(out);
+  }
+
+  async function search2kzw(kw) {
+    const html = await ctx.get(base + '/search.html', {
+      method: 'POST',
+      headers: { Referer: base + '/', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 's=' + enc(kw),
+      timeout: 25000,
+    });
+    const s = String(html || '');
+    const out = [];
+    const re = /<tr[^>]*>\s*<td[^>]*>\s*<a href="\/xs\/(\d+)\.html">([\s\S]*?)<\/a><\/td>[\s\S]*?<\/td>\s*<td[^>]*>([\s\S]*?)<\/td>/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const title = text(m[2]);
+      if (!title) continue;
+      out.push({ id: m[1], title: title, author: text(m[3]), cover: '', description: '', tags: [] });
+    }
+    return dedupe(out);
+  }
+
+  async function chapters2kzw(bookId) {
+    const id = String(bookId || '').replace(/[^0-9]/g, '');
+    const map = {};
+    const order = [];
+    const todo = ['/xs/' + id + '.html'];
+    const visited = {};
+    function add(cid, title) {
+      const key = String(cid || '');
+      if (!key || map[key]) return;
+      map[key] = text(title) || ('第 ' + (order.length + 1) + ' 章');
+      order.push(key);
+    }
+    function scan(html) {
+      const s = String(html || '');
+      const re = new RegExp('<a[^>]*href="\\/xs\\/' + id + '\\/(\\d+)\\.html"[^>]*>([\\s\\S]*?)<\\/a>', 'g');
+      let m;
+      while ((m = re.exec(s))) add(m[1], m[2]);
+      const rp = new RegExp('href="(\\/xs\\/' + id + '\\/index_\\d+\\.html)"', 'g');
+      while ((m = rp.exec(s))) {
+        const p = m[1];
+        if (!visited[p] && todo.indexOf(p) < 0) todo.push(p);
+      }
+    }
+    while (todo.length) {
+      const path = todo.shift();
+      if (visited[path] || Object.keys(visited).length > 60) continue;
+      visited[path] = 1;
+      try {
+        scan(await ctx.get(base + path, { headers: HDR, timeout: 30000 }));
+      } catch (e) { /* 单页失败不阻塞 */ }
+    }
+    const ids = Object.keys(map).sort(function (a, b) { return Number(a) - Number(b); });
+    return ids.map(function (cid, i) {
+      return { id: '/xs/' + id + '/' + cid + '.html', title: map[cid], number: i + 1, date: '' };
+    });
+  }
+
+  async function content2kzw(chapterId) {
+    let path = String(chapterId || '');
+    const url = /^https?:/i.test(path) ? path : base + (path.charAt(0) === '/' ? path : '/' + path);
+    const html = await ctx.get(url, { headers: HDR, timeout: 30000 });
+    const s = String(html || '');
+    const parts = [];
+    const re = /qsbs\.bb\('([^']+)'\)/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const dec = b64utf8(m[1]);
+      if (dec) parts.push(dec);
+    }
+    if (parts.length) return chapterText(parts.join(''));
+    return chapterText(extractDiv(s, 'content'));
+  }
+
+  /* ============================== 9bqg（笔趣阁） ============================== */
+
+  function parse9bqgList(html) {
+    const out = [];
+    const seen = {};
+    const re = /<div class="item">([\s\S]*?)<\/dl>\s*<\/div>/g;
+    let m;
+    while ((m = re.exec(String(html || '')))) {
+      const b = m[1];
+      const idm = b.match(/href="\/book\/(\d+)\/"/);
+      if (!idm || seen[idm[1]]) continue;
+      seen[idm[1]] = 1;
+      const ti = b.match(/<dt>[\s\S]*?<a[^>]*href="\/book\/\d+\/"[^>]*>([\s\S]*?)<\/a>/);
+      const au = b.match(/<dt>\s*<span>([\s\S]*?)<\/span>/);
+      const im = b.match(/<img[^>]*src="([^"]+)"/);
+      const de = b.match(/<dd>([\s\S]*?)<\/dd>/);
+      out.push({
+        id: idm[1],
+        title: ti ? text(ti[1]) : '',
+        author: au ? text(au[1]) : '',
+        cover: im ? absUrl(im[1]) : '',
+        description: de ? text(de[1]) : '',
+        tags: [],
+      });
+    }
+    return dedupe(out);
+  }
+
+  async function search9bqg(kw) {
+    const html = await ctx.get(base + '/search.html', {
+      method: 'POST',
+      headers: { Referer: base + '/', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 's=' + enc(kw),
+      timeout: 25000,
+    });
+    const s = String(html || '');
+    const out = [];
+    const re = /<span class="s1">\[([^\]]*)\]<\/span>[\s\S]*?<span class="s2">\s*<a href="\/book\/(\d+)\/"[^>]*>([\s\S]*?)<\/a>[\s\S]*?<span class="s3">\s*<a[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const title = text(m[3]);
+      if (!title) continue;
+      out.push({ id: m[2], title: title, author: text(m[4]), cover: '', description: '', tags: [text(m[1])] });
+    }
+    return dedupe(out);
+  }
+
+  async function chapters9bqg(bookId) {
+    const id = String(bookId || '').replace(/[^0-9]/g, '');
+    const map = {};
+    const order = [];
+    function add(cid, title) {
+      const key = String(cid || '');
+      if (!key || map[key]) return;
+      map[key] = text(title) || ('第 ' + (order.length + 1) + ' 章');
+      order.push(key);
+    }
+    function scan(html) {
+      const s = String(html || '');
+      const re = /onclick="read_tz\((\d+)\)[^>]*>([\s\S]*?)<\/a>/g;
+      let m;
+      while ((m = re.exec(s))) add(m[1], m[2]);
+      const rh = new RegExp('<a[^>]*href="\\/book\\/' + id + '\\/(\\d+)\\.html"[^>]*>([\\s\\S]*?)<\\/a>', 'g');
+      while ((m = rh.exec(s))) {
+        const label = text(m[2]);
+        if (!label || label === '开始阅读') continue;
+        add(m[1], m[2]);
+      }
+    }
+    function opts(html) {
+      const arr = [];
+      const re = /<option[^>]*value="([^"]+)"[^>]*>/g;
+      let m;
+      const pat = new RegExp('^/book/' + id + '/(?:index_\\d+\\.html)?$');
+      while ((m = re.exec(String(html || '')))) {
+        const v = m[1];
+        if (pat.test(v) && arr.indexOf(v) < 0) arr.push(v);
+      }
+      return arr;
+    }
+    async function fetchPage(path, tries) {
+      for (let i = 0; i < (tries || 1); i++) {
+        try {
+          return await ctx.get(base + path, { headers: HDR, timeout: 30000 });
+        } catch (e) {
+          if (i + 1 >= (tries || 1)) throw e;
+        }
+      }
+      return '';
+    }
+    const first = await fetchPage('/book/' + id + '/', 2);
+    scan(first);
+    let pages = opts(first);
+    if (!pages.length) {
+      try {
+        const idx = await fetchPage('/book/' + id + '/index_1.html', 2);
+        scan(idx);
+        pages = opts(idx);
+      } catch (e) { pages = []; }
+    }
+    const todo = pages.filter(function (p) { return p !== '/book/' + id + '/'; });
+    for (let i = 0; i < todo.length; i += 3) {
+      const chunk = todo.slice(i, i + 3);
+      const results = await Promise.all(chunk.map(function (p) {
+        return fetchPage(p, 3).catch(function () { return ''; });
+      }));
+      for (let k = 0; k < results.length; k++) scan(results[k]);
+    }
+    const ids = Object.keys(map).sort(function (a, b) { return Number(a) - Number(b); });
+    return ids.map(function (cid, i) {
+      return { id: '/book/' + id + '/' + cid + '.html', title: map[cid], number: i + 1, date: '' };
+    });
+  }
+
+  async function content9bqg(chapterId) {
+    let path = String(chapterId || '');
+    const url = /^https?:/i.test(path) ? path : base + (path.charAt(0) === '/' ? path : '/' + path);
+    const html = await ctx.get(url, { headers: HDR, timeout: 30000 });
+    const s = String(html || '');
+    const parts = [];
+    const re = /qsbs\.bb\('([^']+)'\)/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const dec = b64utf8(m[1]);
+      if (dec) parts.push(dec);
+    }
+    if (parts.length) return chapterText(parts.join(''));
+    return chapterText(extractDiv(s, 'content') || extractDiv(s, 'chaptercontent'));
+  }
+
+  /* ============================== biquge8（新笔趣阁） ============================== */
+
+  function parseBq8List(html) {
+    const out = [];
+    const seen = {};
+    const re = /<div class="item">([\s\S]*?)<\/dl>/g;
+    let m;
+    while ((m = re.exec(String(html || '')))) {
+      const b = m[1];
+      const idm = b.match(/href="\/biquge\/(\d+)\.html"/);
+      if (!idm || seen[idm[1]]) continue;
+      seen[idm[1]] = 1;
+      const ti = b.match(/<dt>[\s\S]*?<a[^>]*href="\/biquge\/\d+\.html"[^>]*>([\s\S]*?)<\/a>/);
+      const au = b.match(/<div class="btm">\s*([^<]+)/);
+      const im = b.match(/<img[^>]*data-original="([^"]+)"/) || b.match(/<img[^>]*src="([^"]+)"/);
+      const de = b.match(/<dd>([\s\S]*?)<\/dd>/);
+      out.push({
+        id: idm[1],
+        title: ti ? text(ti[1]) : '',
+        author: au ? text(au[1]) : '',
+        cover: im ? absUrl(im[1]) : '',
+        description: de ? text(de[1]) : '',
+        tags: [],
+      });
+    }
+    return dedupe(out);
+  }
+
+  async function searchBq8(kw) {
+    const html = await ctx.get(base + '/search.html', {
+      method: 'POST',
+      headers: { Referer: base + '/', 'Content-Type': 'application/x-www-form-urlencoded' },
+      body: 's=' + enc(kw),
+      timeout: 25000,
+    });
+    return parseBq8List(html);
+  }
+
+  async function chaptersBq8(bookId) {
+    const id = String(bookId || '').replace(/[^0-9]/g, '');
+    const bookHtml = await ctx.get(base + '/biquge/' + id + '.html', { headers: HDR, timeout: 30000 });
+    const bm = String(bookHtml || '').match(/href="\/info\/(\d+)\.html"/);
+    const bid = bm ? bm[1] : id;
+    const map = {};
+    const order = [];
+    function add(cid, title) {
+      const key = String(cid || '');
+      if (!key || map[key]) return;
+      map[key] = text(title) || ('第 ' + (order.length + 1) + ' 章');
+      order.push(key);
+    }
+    function scan(html) {
+      const re = new RegExp('<a[^>]*href="\\/info\\/' + bid + '\\/(\\d+)\\.html"[^>]*>([\\s\\S]*?)<\\/a>', 'g');
+      let m;
+      while ((m = re.exec(String(html || '')))) {
+        const inner = m[2];
+        const dd = inner.match(/<dd[^>]*>([\s\S]*?)<\/dd>/);
+        const label = text(dd ? dd[1] : inner);
+        if (!label || label === '开始阅读') continue;
+        add(m[1], label);
+      }
+    }
+    const first = await ctx.get(base + '/info/' + bid + '.html', { headers: HDR, timeout: 30000 });
+    scan(first);
+    const todo = [];
+    const seenPages = {};
+    const rePage = new RegExp('href="(\\/info\\/' + bid + '\\/list_\\d+\\.html)"', 'g');
+    let pm;
+    while ((pm = rePage.exec(String(first || '')))) {
+      const p = pm[1];
+      if (!seenPages[p] && todo.indexOf(p) < 0) todo.push(p);
+    }
+    for (let i = 0; i < todo.length;) {
+      const chunk = todo.slice(i, i + 4);
+      i += chunk.length;
+      const results = await Promise.all(chunk.map(function (p) {
+        return ctx.get(base + p, { headers: HDR, timeout: 30000 }).catch(function () { return ''; });
+      }));
+      for (let k = 0; k < results.length; k++) {
+        const html = results[k];
+        scan(html);
+        let m2;
+        const rp = new RegExp('href="(\\/info\\/' + bid + '\\/list_\\d+\\.html)"', 'g');
+        while ((m2 = rp.exec(String(html || '')))) {
+          const p = m2[1];
+          if (!seenPages[p] && todo.indexOf(p) < 0) todo.push(p);
+        }
+      }
+    }
+    const ids = Object.keys(map).sort(function (a, b) { return Number(a) - Number(b); });
+    return ids.map(function (cid, i) {
+      return { id: '/info/' + bid + '/' + cid + '.html', title: map[cid], number: i + 1, date: '' };
+    });
+  }
+
+  async function contentBq8(chapterId) {
+    let path = String(chapterId || '');
+    const url = /^https?:/i.test(path) ? path : base + (path.charAt(0) === '/' ? path : '/' + path);
+    const html = await ctx.get(url, { headers: HDR, timeout: 30000 });
+    const s = String(html || '');
+    const m = s.match(/<div[^>]*id="booktxt"[^>]*>([\s\S]*?)<\/div>/i) || s.match(/<div[^>]*id="content"[^>]*>([\s\S]*?)<\/div>/i);
+    return chapterText(m ? m[1] : '');
+  }
+
   /* ============================== 调度 ============================== */
 
   let catsCache = null;
@@ -485,6 +838,9 @@ export function htmlNovelSource(ctx) {
     if (site === 'bqg52') return search52(kw);
     if (site === 'quanben') return searchQuanben(kw);
     if (site === 'ymshuwu') return searchYm(kw);
+    if (site === '2kzw') return search2kzw(kw);
+    if (site === '9bqg') return search9bqg(kw);
+    if (site === 'biquge8') return searchBq8(kw);
     throw new Error('未知的小说站点：' + site);
   }
 
@@ -495,6 +851,9 @@ export function htmlNovelSource(ctx) {
     if (site === 'bqg52') return parse52List(await ctx.get(base + '/', { headers: HDR, timeout: 25000 }));
     if (site === 'quanben') return parseQuanbenBooks(await ctx.get(base + '/', { headers: HDR, timeout: 25000 }));
     if (site === 'ymshuwu') return parseYmList(await ctx.get(base + '/', { headers: HDR, timeout: 25000 }));
+    if (site === '2kzw') return parse2kzwList(await ctx.get(base + '/', { headers: HDR, timeout: 30000 }));
+    if (site === '9bqg') return parse9bqgList(await ctx.get(base + '/', { headers: HDR, timeout: 25000 }));
+    if (site === 'biquge8') return parseBq8List(await ctx.get(base + '/', { headers: HDR, timeout: 25000 }));
     return [];
   }
 
@@ -557,6 +916,20 @@ export function htmlNovelSource(ctx) {
       ];
       return catsCache;
     }
+    if (site === '2kzw' || site === '9bqg') {
+      catsCache = [
+        { id: '1', name: '玄幻小说' }, { id: '2', name: '修真小说' }, { id: '3', name: '都市小说' }, { id: '4', name: '历史小说' },
+        { id: '5', name: '网游小说' }, { id: '6', name: '科幻小说' }, { id: '7', name: '其他小说' },
+      ];
+      return catsCache;
+    }
+    if (site === 'biquge8') {
+      catsCache = [
+        { id: '1', name: '玄幻小说' }, { id: '2', name: '修真小说' }, { id: '3', name: '都市小说' }, { id: '4', name: '历史小说' },
+        { id: '5', name: '网游小说' }, { id: '6', name: '科幻小说' }, { id: '7', name: '恐怖小说' }, { id: '8', name: '其他小说' },
+      ];
+      return catsCache;
+    }
     return [];
   }
 
@@ -580,6 +953,18 @@ export function htmlNovelSource(ctx) {
       const html = await ctx.get(base + '/' + enc(id) + '/', { headers: HDR, timeout: 25000 });
       return parseYmList(html);
     }
+    if (site === '2kzw') {
+      const html = await ctx.get(base + '/list/' + enc(id) + '/' + p + '.html', { headers: HDR, timeout: 25000 });
+      return parse2kzwList(html);
+    }
+    if (site === '9bqg') {
+      const html = await ctx.get(base + '/list/' + enc(id) + '/' + p + '.html', { headers: HDR, timeout: 25000 });
+      return parse9bqgList(html);
+    }
+    if (site === 'biquge8') {
+      const html = await ctx.get(base + '/fenlei/' + enc(id) + '/' + p + '.html', { headers: HDR, timeout: 25000 });
+      return parseBq8List(html);
+    }
     return [];
   }
 
@@ -588,6 +973,9 @@ export function htmlNovelSource(ctx) {
     if (site === 'bqg52') return chapters52(bookId);
     if (site === 'quanben') return chaptersQuanben(bookId);
     if (site === 'ymshuwu') return chaptersYm(bookId);
+    if (site === '2kzw') return chapters2kzw(bookId);
+    if (site === '9bqg') return chapters9bqg(bookId);
+    if (site === 'biquge8') return chaptersBq8(bookId);
     throw new Error('未知的小说站点：' + site);
   }
 
@@ -596,6 +984,9 @@ export function htmlNovelSource(ctx) {
     if (site === 'bqg52') return content52(chapterId);
     if (site === 'quanben') return contentQuanben(chapterId);
     if (site === 'ymshuwu') return contentYm(chapterId);
+    if (site === '2kzw') return content2kzw(chapterId);
+    if (site === '9bqg') return content9bqg(chapterId);
+    if (site === 'biquge8') return contentBq8(chapterId);
     throw new Error('未知的小说站点：' + site);
   }
 
@@ -639,4 +1030,10 @@ export const NOVEL_BUILTINS = [
     '内置 52bqg 笔趣阁小说源：搜索、分类、分页章节目录、正文（自动解码站点脚本加密）。', ['小说', '内置', '笔趣阁']),
   novelSite('quanben', '全本小说网 · 小说', 'quanben', 'https://www.quanben.io', 'https://www.quanben.io',
     '内置全本小说网（quanben.io）小说源：搜索、分类、章节目录与正文。', ['小说', '内置', '全本']),
+  novelSite('2kzw', '爱看中文 · 小说', '2kzw', 'https://www.2kzw.com', 'https://www.2kzw.com',
+    '内置爱看中文（2kzw.com）小说源：搜索、分类、分页章节目录与正文（自动解码站点脚本加密）。', ['小说', '内置', '爱看中文']),
+  novelSite('9bqg', '笔趣阁 · 小说', '9bqg', 'https://www.9bqg.com', 'https://www.9bqg.com',
+    '内置笔趣阁（9bqg.com）小说源：搜索、分类、分页章节目录与正文（自动解码站点脚本加密）。', ['小说', '内置', '笔趣阁']),
+  novelSite('biquge8', '新笔趣阁 · 小说', 'biquge8', 'https://www.biquge8.net', 'https://www.biquge8.net',
+    '内置新笔趣阁（biquge8.net）小说源：搜索、分类、完整章节目录与正文。', ['小说', '内置', '笔趣阁']),
 ];

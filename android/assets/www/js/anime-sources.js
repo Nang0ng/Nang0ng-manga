@@ -141,8 +141,8 @@ function maccmsAnimeSource(ctx) {
     try {
       j = await api('ac=detail&pg=' + p + '&wd=' + kw + t);
     } catch (e) {
-      // 部分资源站关闭了搜索（直接返回「禁止搜索」而非 JSON），按无结果处理，避免整次搜索报错
-      if (/非 JSON|禁止搜索/i.test(String((e && e.message) || e))) return [];
+      // 部分资源站关闭了搜索（直接返回「禁止搜索」等文字而非 JSON），按无结果处理，避免整次搜索报错
+      if (/非 JSON|不是合法 JSON|禁止搜索|暂不支持搜索/i.test(String((e && e.message) || e))) return [];
       throw e;
     }
     return itemList(j);
@@ -393,6 +393,16 @@ export const ANIME_BUILTINS = [
     '内置 360 资源（MacCMS V10 接口）：动漫分类搜索、列表、剧集与 m3u8 播放线路。'),
   site('modu', '魔都资源 · 动漫', 'https://caiji.moduapi.cc', 'https://www.moduapi.cc',
     '内置魔都资源（MacCMS V10 接口）：动漫分类搜索、列表、剧集与 m3u8 播放线路。'),
+  site('tyyszy', '天涯资源 · 动漫', 'https://tyyszy.com', 'https://tyyszy.com',
+    '内置天涯资源（MacCMS V10 接口）：动漫分类列表、剧集与 m3u8 播放线路（该站未开放关键词搜索）。'),
+  site('rycjapi', '如意资源 · 动漫', 'https://cj.rycjapi.com', 'https://www.ryzyw.com',
+    '内置如意资源（MacCMS V10 接口）：动漫分类搜索、列表、剧集与 m3u8 播放线路。'),
+  site('subocaiji', '速播资源 · 动漫', 'https://subocaiji.com', 'https://subocaiji.com',
+    '内置速播资源（MacCMS V10 接口）：动漫分类搜索、列表、剧集与 m3u8 播放线路。'),
+  site('huyaapi', '虎牙资源 · 动漫', 'https://www.huyaapi.com', 'https://www.huyaapi.com',
+    '内置虎牙资源（MacCMS V10 接口）：动漫分类搜索、列表、剧集与 m3u8 播放线路。'),
+  site('jyzyapi', '金鹰资源 · 动漫', 'https://jyzyapi.com', 'https://jinyingzy.net',
+    '内置金鹰资源（MacCMS V10 接口）：动漫分类搜索、列表、剧集与 m3u8 播放线路。'),
 ];
 
 /** 成人动漫（里番）专源：只收 type_name 命中 typeRegex 的分类，nsfw 标记由 App 的 R18 专区统一管理 */

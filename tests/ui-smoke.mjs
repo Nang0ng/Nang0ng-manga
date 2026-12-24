@@ -249,6 +249,20 @@ await check('漫画筛选下只搜漫画源（离线示例命中）', async () =
 });
 await click('[data-act="search-kind"][data-tab="all"]');
 await sleep(400);
+await check('搜索页有来源选择（全部来源 + 各启用来源）', async () => {
+  const labels = await ev("[].slice.call(document.querySelectorAll('[data-act=\"search-source\"]')).map(function(b){return b.textContent;})");
+  return labels.length > 1 && labels[0] === '全部来源' && labels.indexOf('离线示例') >= 0;
+});
+await click('[data-act="search-source"][data-source="demo.offline"]');
+await sleep(400);
+await check('搜索页选中来源后只搜该来源', async () => {
+  const ok = await waitFor("document.querySelectorAll('.card').length > 0", 15000);
+  const on = await ev("(document.querySelector('[data-act=\"search-source\"].on')||{}).dataset.source");
+  const badges = await ev("[].slice.call(document.querySelectorAll('.card .badge.src')).map(function(b){return b.textContent;})");
+  return ok && on === 'demo.offline' && badges.length > 0 && badges.every(function(x){ return x === '离线示例'; });
+});
+await click('[data-act="search-source"][data-source=""]');
+await sleep(300);
 await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 await click('[data-act="back"]');
 await sleep(200);
@@ -288,12 +302,21 @@ await check('加入书架写入本地存储', async () => {
   return n === 1;
 });
 
+await ev("window.Native = { setVolumeKeyNav: function(on){ window.__volNav = on; } };");
 await click('[data-act="ch-read"]');
 await sleep(900);
 await check('阅读器打开并渲染页面', async () => {
   const has = await ev("!!document.getElementById('reader-layer')");
   const pages = await ev("document.querySelectorAll('.r-page').length");
   return has && pages === 4;
+});
+await check('打开漫画阅读器时通知 Android 壳接管音量键', async () => (await ev('window.__volNav === true')) === true);
+await check('音量键入口返回已处理并触发滚动/翻页', async () => {
+  const before = await ev("(document.querySelector('#reader-layer .reader-pages')||{}).scrollTop || 0");
+  const r = await ev("window.__onVolumeKey ? window.__onVolumeKey('down') : 'x'");
+  await sleep(800);
+  const after = await ev("(document.querySelector('#reader-layer .reader-pages')||{}).scrollTop || 0");
+  return r === '1' && after >= before;
 });
 await check('阅读器底部操作栏贴底（下一话按钮不浮在屏幕中间）', async () => {
   return await ev(`(function(){
@@ -311,6 +334,7 @@ await check('阅读器底部操作栏贴底（下一话按钮不浮在屏幕中�
 });
 await click('#reader-layer [data-r="close"]');
 await sleep(300);
+await check('关闭漫画阅读器后释放音量键接管', async () => (await ev('window.__volNav === false')) === true);
 
 await click('[data-act="back"]');
 await sleep(200);
@@ -327,6 +351,14 @@ await sleep(300);
 await click('[data-act="nav"][data-view="settings"]');
 await sleep(400);
 await check('设置页渲染成人内容总开关', async () => (await text()).includes('成人内容总开关'));
+await check('设置页渲染音量键控制选项（含漫画/小说单独开关）', async () => {
+  const t = await text();
+  return t.includes('音量键控制') && t.includes('漫画启用音量键') && t.includes('小说启用音量键')
+    && (await ev("!!document.querySelector('[data-set=\"volumeKeys\"]')"))
+    && (await ev("!!document.querySelector('[data-set=\"volumeKeyMode\"]')"))
+    && (await ev("!!document.querySelector('[data-set=\"volumeKeyManga\"]')"))
+    && (await ev("!!document.querySelector('[data-set=\"volumeKeyNovel\"]')"));
+});
 
 // 外观主题：黑 / 白 / 透明玻璃 + 玻璃背景图 + 主题色自定义
 await check('设置页渲染外观选项', async () => {
@@ -484,6 +516,11 @@ await check('专区搜索命中离线示例并显示搜索范围', async () => {
   const ok = await waitFor("!!document.querySelector('.card') && document.body.innerText.includes('南宫示例')", 15000);
   const t = await text();
   return ok && t.includes('在漫画专区搜索「南宫」');
+});
+await check('专区搜索写入并显示与首页相同的搜索历史', async () => {
+  const list = await ev("JSON.parse(localStorage.getItem('ng.search.history.v1')||'[]')");
+  const has = await ev("!!document.querySelector('[data-act=\"zone-search-history\"]')");
+  return Array.isArray(list) && list.indexOf('南宫') >= 0 && has;
 });
 await click('[data-act="zone-search-clear"]');
 await sleep(300);

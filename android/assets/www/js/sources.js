@@ -1512,6 +1512,286 @@ function ehentaiSource(ctx) {
 export const EHENTAI_SCRIPT = 'return (' + ehentaiSource.toString() + ')(ctx);';
 
 /* ========================================================================== */
+/*                         漫画狗（dogemanga.com）                             */
+/* ========================================================================== */
+
+function dogemangaSource(ctx) {
+  const cfg = ctx.config || {};
+  const base = String(cfg.baseUrl || 'https://dogemanga.com').replace(/\/+$/, '');
+  const HDR = { Referer: base + '/', 'Accept-Language': 'zh-CN,zh;q=0.9' };
+
+  function abs(u) {
+    const s = String(u || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    return base + (s.charAt(0) === '/' ? s : '/' + s);
+  }
+
+  function text(html) {
+    return String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/\s+/g, ' ').trim();
+  }
+
+  function pageNo(page) {
+    const n = Math.floor(Number(page));
+    return n > 0 ? n : 1;
+  }
+
+  function parseCards(html) {
+    const out = [];
+    const seen = {};
+    const parts = String(html || '').split('data-manga-id="');
+    for (let i = 1; i < parts.length; i++) {
+      const part = parts[i];
+      const q = part.indexOf('"');
+      const id = q > 0 ? part.slice(0, q) : '';
+      if (!id || seen[id]) continue;
+      const tm = part.match(/<a[^>]*class="site-card__manga-title[^"]*"[^>]*>([\s\S]*?)<\/a>/);
+      const im = part.match(/<img[^>]*class="card-img-top"[^>]*src="([^"]+)"/) || part.match(/<img[^>]*src="([^"]+)"/);
+      const au = part.match(/<h6[^>]*class="card-subtitle[^"]*"[^>]*>[\s\S]*?<a[^>]*>([\s\S]*?)<\/a>/);
+      const de = part.match(/<p[^>]*class="card-text[^"]*"[^>]*>([\s\S]*?)<\/p>/);
+      const title = tm ? text(tm[1]) : '';
+      if (!title) continue;
+      seen[id] = 1;
+      out.push({
+        id: id,
+        title: title,
+        author: au ? text(au[1]) : '',
+        cover: im ? abs(im[1]) : '',
+        description: de ? text(de[1]) : '',
+        tags: [],
+      });
+    }
+    return out;
+  }
+
+  async function search(keyword, page) {
+    if (pageNo(page) > 1) return [];
+    const kw = String(keyword || '').trim();
+    if (!kw) return [];
+    const html = await ctx.get(base + '/?q=' + encodeURIComponent(kw), { headers: HDR, timeout: 30000 });
+    return parseCards(html);
+  }
+
+  async function hot(page) {
+    if (pageNo(page) > 1) return [];
+    return parseCards(await ctx.get(base + '/', { headers: HDR, timeout: 30000 }));
+  }
+
+  async function latest(page) {
+    if (pageNo(page) > 1) return [];
+    return parseCards(await ctx.get(base + '/?s=1', { headers: HDR, timeout: 30000 }));
+  }
+
+  async function categories() {
+    return [{ id: 'hot', name: '熱門排行' }, { id: 'latest', name: '最新連載' }];
+  }
+
+  async function category(id, page) {
+    if (String(id) === 'latest') return latest(page);
+    return hot(page);
+  }
+
+  async function chapters(mangaId) {
+    const slug = String(mangaId || '');
+    const html = await ctx.get(base + '/m/' + encodeURIComponent(slug), { headers: HDR, timeout: 30000 });
+    const out = [];
+    const seen = {};
+    const re = /<option[^>]*value="(https?:\/\/[^"]*\/p\/([^"#?]+)[^"]*)"[^>]*>([\s\S]*?)<\/option>/g;
+    let m;
+    while ((m = re.exec(String(html || '')))) {
+      const cid = String(m[2] || '').replace(/\/+$/, '');
+      if (!cid || seen[cid]) continue;
+      seen[cid] = 1;
+      const title = text(m[3]) || ('第 ' + (out.length + 1) + ' 话');
+      out.push({ id: cid, title: title });
+    }
+    out.reverse();
+    if (!out.length) throw new Error('漫画狗：没有取到章节列表');
+    return out.map(function (c, i) { return { id: c.id, title: c.title, number: i + 1, date: '' }; });
+  }
+
+  async function pages(chapterId) {
+    const cid = String(chapterId || '').replace(/^\/+/, '');
+    const html = await ctx.get(base + '/p/' + encodeURIComponent(cid), { headers: HDR, timeout: 30000 });
+    const s = String(html || '');
+    const out = [];
+    const seen = {};
+    const re = /\/images\/pages\/[^"'\s<>]+/g;
+    let m;
+    while ((m = re.exec(s))) {
+      const u = abs(m[0]);
+      if (seen[u]) continue;
+      seen[u] = 1;
+      out.push({ url: u, headers: { Referer: base + '/' } });
+    }
+    if (!out.length) throw new Error('漫画狗：本章节没有图片');
+    return out;
+  }
+
+  return {
+    search: search,
+    hot: hot,
+    latest: latest,
+    categories: categories,
+    category: category,
+    chapters: chapters,
+    pages: pages,
+  };
+}
+export const DOGEMANGA_SCRIPT = 'return (' + dogemangaSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
+/*                         风之动漫（manhua.fffdm.com）                        */
+/* ========================================================================== */
+
+function fffdmSource(ctx) {
+  const cfg = ctx.config || {};
+  const base = String(cfg.baseUrl || 'https://manhua.fffdm.com').replace(/\/+$/, '');
+  const imgBase = String(cfg.imageHost || 'https://img.fzacg.com').replace(/\/+$/, '');
+  const HDR = { Referer: base + '/' };
+
+  function abs(u) {
+    const s = String(u || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    return base + (s.charAt(0) === '/' ? s : '/' + s);
+  }
+
+  function imgUrl(p) {
+    const s = String(p || '').trim();
+    if (!s) return '';
+    if (/^https?:\/\//i.test(s)) return s;
+    if (s.indexOf('//') === 0) return 'https:' + s;
+    return imgBase + '/' + s.replace(/^\/+/, '');
+  }
+
+  function text(html) {
+    return String(html || '').replace(/<br\s*\/?>/gi, '\n').replace(/<[^>]+>/g, '')
+      .replace(/&nbsp;/gi, ' ').replace(/&amp;/gi, '&').replace(/&lt;/gi, '<').replace(/&gt;/gi, '>')
+      .replace(/&quot;/gi, '"').replace(/&#39;|&apos;/gi, "'").replace(/\s+/g, ' ').trim();
+  }
+
+  function pageNo(page) {
+    const n = Math.floor(Number(page));
+    return n > 0 ? n : 1;
+  }
+
+  let catalogCache = null;
+  let catalogAt = 0;
+  async function catalog() {
+    const now = Date.now();
+    if (catalogCache && now - catalogAt < 5 * 60 * 1000) return catalogCache;
+    const html = await ctx.get(base + '/', { headers: HDR, timeout: 30000 });
+    const out = [];
+    const seen = {};
+    const re = /<a[^>]*href="(\d+)\/"[^>]*title="([^"]*)"[^>]*>([\s\S]*?)<\/a>/g;
+    let m;
+    while ((m = re.exec(String(html || '')))) {
+      const id = m[1];
+      if (seen[id]) continue;
+      const title = text(m[2]) || text(m[3]);
+      if (!title) continue;
+      const im = m[0].match(/<img[^>]*src="([^"]+)"/);
+      seen[id] = 1;
+      out.push({ id: id, title: title, author: '', cover: im ? abs(im[1]) : '', description: '', tags: [] });
+    }
+    catalogCache = out;
+    catalogAt = now;
+    return out;
+  }
+
+  async function search(keyword, page) {
+    const p = pageNo(page);
+    if (p > 1) return [];
+    const kw = String(keyword || '').trim().toLowerCase();
+    if (!kw) return [];
+    const list = await catalog();
+    return list.filter(function (c) { return String(c.title || '').toLowerCase().indexOf(kw) >= 0; });
+  }
+
+  async function hot(page) {
+    if (pageNo(page) > 1) return [];
+    return catalog();
+  }
+
+  async function latest(page) {
+    if (pageNo(page) > 1) return [];
+    return catalog();
+  }
+
+  async function categories() {
+    return [{ id: 'all', name: '全部漫画' }];
+  }
+
+  async function category(id, page) {
+    if (pageNo(page) > 1) return [];
+    return catalog();
+  }
+
+  async function chapters(mangaId) {
+    const id = String(mangaId || '').replace(/[^0-9]/g, '');
+    if (!id) throw new Error('风之动漫：漫画编号无效');
+    const html = await ctx.get(base + '/' + id + '/', { headers: HDR, timeout: 30000 });
+    const s = String(html || '');
+    const out = [];
+    const seen = {};
+    const re = new RegExp('<a[^>]*href="(?:\\.\\.\\/)?' + id + '\\/([^\\/"]+)\\/"[^>]*title="([^"]*)"[^>]*>', 'g');
+    let m;
+    while ((m = re.exec(s))) {
+      const cid = String(m[1] || '');
+      if (!cid || seen[cid]) continue;
+      seen[cid] = 1;
+      const title = text(m[2]) || cid;
+      out.push({ id: id + '/' + cid, title: title });
+    }
+    out.reverse();
+    if (!out.length) throw new Error('风之动漫：没有取到章节列表');
+    return out.map(function (c, i) { return { id: c.id, title: c.title, number: i + 1, date: '' }; });
+  }
+
+  async function pages(chapterId) {
+    const path = String(chapterId || '').replace(/^\/+/, '').replace(/\/+$/, '');
+    if (!path) throw new Error('风之动漫：章节编号无效');
+    const html = await ctx.get(base + '/' + path + '/', { headers: HDR, timeout: 30000 });
+    const s = String(html || '');
+    const out = [];
+    const seen = {};
+    const cm = s.match(/cont:\s*\[([\s\S]*?)\]\s*,\s*mhLength/);
+    if (cm) {
+      const re = /"([^"]+)"/g;
+      let m;
+      while ((m = re.exec(cm[1]))) {
+        const u = imgUrl(m[1]);
+        if (!u || seen[u]) continue;
+        seen[u] = 1;
+        out.push({ url: u, headers: { Referer: base + '/' } });
+      }
+    }
+    if (!out.length) {
+      const im = s.match(/<img[^>]*id="mhpic"[^>]*src="([^"]+)"/) || s.match(/<img[^>]*src="([^"]+)"[^>]*id="mhpic"/);
+      if (im && im[1]) out.push({ url: imgUrl(im[1]), headers: { Referer: base + '/' } });
+    }
+    if (!out.length) throw new Error('风之动漫：本章节没有图片');
+    return out;
+  }
+
+  return {
+    search: search,
+    hot: hot,
+    latest: latest,
+    categories: categories,
+    category: category,
+    chapters: chapters,
+    pages: pages,
+  };
+}
+export const FFFDM_SCRIPT = 'return (' + fffdmSource.toString() + ')(ctx);';
+
+/* ========================================================================== */
 /*                             内置目录元数据                                  */
 /* ========================================================================== */
 
@@ -1676,6 +1956,38 @@ export const EXTRA_BUILTINS = [
     tags: ['漫画', '内置', 'E-Hentai'],
     script: EHENTAI_SCRIPT,
     config: { baseUrl: 'https://e-hentai.org' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'dogemanga',
+    name: '漫画狗',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置漫画狗（dogemanga.com）漫画源：搜索、热门排行、最新连载、章节与图集。',
+    homepage: 'https://dogemanga.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: DOGEMANGA_SCRIPT,
+    config: { baseUrl: 'https://dogemanga.com' },
+    builtin: true,
+    enabled: true,
+  },
+  {
+    id: 'fffdm',
+    name: '风之动漫',
+    version: '1.0.0',
+    author: '南宫漫画',
+    description: '内置风之动漫（manhua.fffdm.com）漫画源：搜索、热门目录、章节与图集（阅读页多图自动解析）。',
+    homepage: 'https://manhua.fffdm.com',
+    language: 'zh',
+    kind: 'manga',
+    nsfw: false,
+    tags: ['漫画', '内置'],
+    script: FFFDM_SCRIPT,
+    config: { baseUrl: 'https://manhua.fffdm.com', imageHost: 'https://img.fzacg.com' },
     builtin: true,
     enabled: true,
   },

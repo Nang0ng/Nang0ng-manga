@@ -651,6 +651,66 @@ await testAsync('成人动漫源只收里番分类（排除伦理/普通动漫�
   assert.equal(items[0].kind, 'anime');
 });
 
+test('新增内置源已注册、不重复且默认启用', () => {
+  const list = builtinPlugins();
+  const ids = list.map((p) => p.id);
+  assert.equal(new Set(ids).size, ids.length, '内置来源 id 应唯一');
+  const expect = {
+    manga: ['dogemanga', 'fffdm'],
+    anime: ['anime.tyyszy', 'anime.rycjapi', 'anime.subocaiji', 'anime.huyaapi', 'anime.jyzyapi'],
+    novel: ['novel.2kzw', 'novel.9bqg', 'novel.biquge8'],
+  };
+  for (const [kind, arr] of Object.entries(expect)) {
+    for (const id of arr) {
+      const p = list.find((x) => x.id === id);
+      assert.ok(p, '缺少内置源 ' + id);
+      assert.equal(p.kind, kind, id + ' 类型不对');
+      assert.equal(p.builtin, true, id);
+      assert.equal(p.enabled, true, id);
+      assert.ok(p.config && p.config.baseUrl, id + ' 缺少 baseUrl');
+    }
+  }
+});
+
+await testAsync('小说源解析：2kzw 搜索 / 9bqg 列表 / biquge8 列表', async () => {
+  const plugins = builtinPlugins();
+  const p2 = plugins.find((x) => x.id === 'novel.2kzw');
+  const ctx2 = {
+    config: p2.config, settings: {}, encode: encodeURIComponent, pick,
+    get: async () => '<table><tr><td class="odd"><a href="/xs/21545.html">斗破苍穹之大世界</a></td><td class="even"><a href="/xs/21545/1.html">第一章</a></td><td class="odd">醉百川</td><td>08-24</td></tr></table>',
+    getJSON: async () => ({}), log: () => {},
+  };
+  const rt2 = createRuntime(p2, ctx2);
+  const s2 = await rt2.search('斗破', 1);
+  assert.equal(s2.length, 1);
+  assert.equal(s2[0].id, '21545');
+  assert.equal(s2[0].author, '醉百川');
+
+  const p9 = plugins.find((x) => x.id === 'novel.9bqg');
+  const ctx9 = {
+    config: p9.config, settings: {}, encode: encodeURIComponent, pick,
+    get: async () => '<div class="item"><div class="image"><a href="/book/15508/"><img src="/img/15508.jpg" alt="第九特区"></a></div><dl><dt><span>伪戒</span><a href="/book/15508/">第九特区</a></dt><dd>简介</dd></dl></div>',
+    getJSON: async () => ({}), log: () => {},
+  };
+  const rt9 = createRuntime(p9, ctx9);
+  const s9 = await rt9.hot(1);
+  assert.equal(s9.length, 1);
+  assert.equal(s9[0].title, '第九特区');
+  assert.equal(s9[0].author, '伪戒');
+
+  const pb = plugins.find((x) => x.id === 'novel.biquge8');
+  const ctxb = {
+    config: pb.config, settings: {}, encode: encodeURIComponent, pick,
+    get: async () => '<div class="item"><div class="image"><a href="/biquge/154.html"><img data-original="/img/154.jpg" alt="抢错人了怎么办"></a></div><dl><dt><a href="/biquge/154.html">抢错人了怎么办</a></dt><dd>简介</dd><div class="btm">云山有意<em>12万</em></div></dl><div class="clear"></div></div>',
+    getJSON: async () => ({}), log: () => {},
+  };
+  const rtb = createRuntime(pb, ctxb);
+  const sb = await rtb.hot(1);
+  assert.equal(sb.length, 1);
+  assert.equal(sb[0].id, '154');
+  assert.equal(sb[0].author, '云山有意');
+});
+
 console.log('');
 console.log(`结果：${passed} 通过，${failed} 失败`);
 process.exit(failed ? 1 : 0);

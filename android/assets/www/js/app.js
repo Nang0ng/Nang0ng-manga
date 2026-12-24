@@ -21,13 +21,17 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.3';
+const VERSION = '1.1.4';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
   brightness: 1,
   novelFont: 18,
   novelTheme: 'auto',
+  volumeKeys: true,       // 音量键控制（只对漫画 / 小说阅读器生效）
+  volumeKeyMode: 'follow',// follow 跟随阅读模式 / scroll 上下滚动 / page 左右翻页
+  volumeKeyManga: true,   // 漫画阅读器单独启用
+  volumeKeyNovel: true,   // 小说阅读器单独启用
   showR18: false,
   concurrency: 3,
   storeUrl: '',
@@ -460,7 +464,7 @@ const state = {
   params: {},
   nav: [],
   home: { kind: 'manga', tab: 'hot', sourceId: '', items: [], page: 1, loading: false, error: '', noMore: false },
-  search: { q: '', kind: 'all', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
+  search: { q: '', kind: 'all', sourceId: '', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
   detail: { book: null, chapters: [], loading: false, error: '', sel: new Set() },
   zones: {
     tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false, noMore: false, loadSeq: 0, catsSeq: 0,
@@ -554,6 +558,7 @@ function resetAdultContentState() {
   }
   state.search.items = [];
   state.search.q = '';
+  state.search.sourceId = '';
   state.search.errors = [];
   state.search.page = 1;
   state.search.noMore = false;
@@ -1061,6 +1066,7 @@ const mangaReader = new MangaReader({
   onMark: (manga, chapter, chapterIndex, pageIndex, total) => toggleMark(manga, chapter, chapterIndex, pageIndex, total, 0),
   isMarked: (manga, chapter, pageIndex) => hasMark(manga, chapter, pageIndex),
   onToast: (m) => toast(m),
+  onStateChange: () => syncReaderVolumeKeys(),
 });
 
 const novelReader = new NovelReader({
@@ -1073,7 +1079,35 @@ const novelReader = new NovelReader({
   onMark: (book, chapter, chapterIndex, ratio) => toggleMark(book, chapter, chapterIndex, 0, 0, ratio),
   isMarked: (book, chapter) => hasMark(book, chapter, 0),
   onToast: (m) => toast(m),
+  onStateChange: () => syncReaderVolumeKeys(),
 });
+
+/** 漫画 / 小说阅读器打开且各自启用时，才让 Android 壳接管音量键；动漫播放不接管 */
+function syncReaderVolumeKeys() {
+  try {
+    if (!window.Native || typeof window.Native.setVolumeKeyNav !== 'function') return;
+    const on = settings.volumeKeys !== false && (
+      (mangaReader.isOpen && settings.volumeKeyManga !== false) ||
+      (novelReader.isOpen && settings.volumeKeyNovel !== false)
+    );
+    window.Native.setVolumeKeyNav(!!on);
+  } catch (e) { /* ignore */ }
+}
+
+/** Android 壳拦截音量键后回调到这里；返回 '1' 表示已处理 */
+window.__onVolumeKey = function (dir) {
+  const d = dir === 'up' ? 'up' : 'down';
+  if (mangaReader.isOpen && settings.volumeKeys !== false && settings.volumeKeyManga !== false) {
+    mangaReader.volumeNav(d);
+    return '1';
+  }
+  if (novelReader.isOpen && settings.volumeKeys !== false && settings.volumeKeyNovel !== false) {
+    novelReader.volumeNav(d);
+    return '1';
+  }
+  syncReaderVolumeKeys();
+  return '0';
+};
 
 const animePlayer = new AnimePlayer({
   getRuntime,
@@ -1233,7 +1267,12 @@ async function loadSearch(more = false) {
   s.errors = [];
   s.searched = true;
   render();
-  const sources = searchSources(kindNow);
+  let sources = searchSources(kindNow);
+  if (s.sourceId) {
+    const only = sources.filter((p) => p.id === s.sourceId);
+    if (only.length) sources = only;
+    else s.sourceId = '';
+  }
   const seen = new Set(s.items.map(bookKeyOf));
   const errs = [];
   let added = 0;
@@ -1435,7 +1474,7 @@ async function loadZoneSearch(more = false) {
   if (more && s.noMore) { toast('没有更多了'); return; }
   const page = more ? s.page + 1 : 1;
   const seq = s.seq = (s.seq || 0) + 1;
-  if (!more) { s.items = []; s.page = 1; s.noMore = false; }
+  if (!more) { s.items = []; s.page = 1; s.noMore = false; addSearchHistory(q); }
   s.loading = true;
   s.errors = [];
   s.notice = '';
@@ -1985,35 +2024,54 @@ function viewHome() {
 
 /* ------------------------------ 搜索 ------------------------------ */
 
+/** 搜索历史（首页搜索与专区搜索共用同一份本地记录） */
+function searchHistoryHtml(target) {
+  const hist = visibleSearchHistory();
+  if (!hist.length) return '';
+  const clickAct = target === 'zone' ? 'zone-search-history' : 'search-history';
+  return '<div class="search-history"><div class="sh-head"><span>搜索历史</span>'
+    + '<button class="btn small" data-act="clear-search-history">清空</button></div>'
+    + '<div class="sh-list">' + hist.map((q) =>
+      '<div class="sh-item"><button class="sh-word" data-act="' + clickAct + '" data-q="' + esc(q) + '">' + esc(q) + '</button>'
+      + '<button class="sh-del" data-act="del-search-history" data-q="' + esc(q) + '" aria-label="删除搜索记录">✕</button></div>').join('')
+    + '</div></div>';
+}
+
 function viewSearch() {
   const s = state.search;
   const kind = s.kind || 'all';
   const kindLabel = kind === 'manga' ? '漫画' : (kind === 'anime' ? '动漫' : (kind === 'novel' ? '小说' : ''));
   const sources = searchSources(kind);
+  const curSource = String(s.sourceId || '');
+  const chosen = curSource ? sources.filter((p) => p.id === curSource) : [];
+  if (curSource && !chosen.length) s.sourceId = '';
   const items = s.items.filter((it) => !adultBlocked(it));
   const errors = s.errors.length ? '<div class="hint err">' + esc(s.errors.join('；')) + '</div>' : '';
   let body;
   if (!sources.length) {
     body = emptyHtml('当前没有启用的' + (kindLabel || '') + '来源。', '<button class="btn" data-act="nav" data-view="store">去源商店</button>');
   } else if (s.loading && !items.length) body = skeleton('搜索中…');
-  else if (!s.searched) body = emptyHtml(kind === 'all' ? '输入关键词，在所有启用的来源里一起搜。' : '输入关键词，在启用的' + kindLabel + '来源里搜。');
+  else if (!s.searched) body = emptyHtml(!chosen.length
+    ? (kind === 'all' ? '输入关键词，在所有启用的来源里一起搜；也可以点上面的来源只搜一个来源。' : '输入关键词，在启用的' + kindLabel + '来源里搜；也可以点上面的来源只搜一个来源。')
+    : ('输入关键词，只在「' + chosen[0].name + '」里搜。'));
   else if (!items.length) body = errors + emptyHtml(s.errors.length ? '没有搜到结果。部分来源报错，见上方。' : '没有搜到相关结果。', '');
   else body = errors + gridHtml(items) + (s.loading ? skeleton('加载中…') : '<button class="btn wide" data-act="search-more">加载更多</button>');
-  const hist = visibleSearchHistory();
-  const historyHtml = hist.length
-    ? '<div class="search-history"><div class="sh-head"><span>搜索历史</span>'
-      + '<button class="btn small" data-act="clear-search-history">清空</button></div>'
-      + '<div class="sh-list">' + hist.map((q) =>
-        '<div class="sh-item"><button class="sh-word" data-act="search-history" data-q="' + esc(q) + '">' + esc(q) + '</button>'
-        + '<button class="sh-del" data-act="del-search-history" data-q="' + esc(q) + '" aria-label="删除搜索记录">✕</button></div>').join('')
-      + '</div></div>'
-    : '';
+  const historyHtml = searchHistoryHtml('search');
   const placeholder = kind === 'all' ? '漫画 / 动漫 / 小说关键词' : kindLabel + '关键词';
-  const scopeHint = '当前启用 ' + sources.length + ' 个' + (kind === 'all' ? '来源，合并搜索。' : kindLabel + '来源，只搜' + kindLabel + '。');
+  const scopeHint = chosen.length
+    ? '当前来源：' + chosen[0].name + '，只搜这个来源。'
+    : '当前启用 ' + sources.length + ' 个' + (kind === 'all' ? '来源，合并搜索。' : kindLabel + '来源，只搜' + kindLabel + '。');
+  const srcRow = sources.length
+    ? '<div class="src-row">'
+      + '<button class="chip' + (!chosen.length ? ' on' : '') + '" data-act="search-source" data-source="">全部来源</button>'
+      + sources.map((p) => '<button class="chip' + (chosen.length && chosen[0].id === p.id ? ' on' : '') + '" data-act="search-source" data-source="' + esc(p.id) + '">' + esc(p.name) + '</button>').join('')
+      + '</div>'
+    : '';
   return '<header class="topbar"><button class="icon-btn" data-act="back">‹</button>'
     + '<form id="search-form" class="search-form"><input id="search-input" class="search-input" type="search" placeholder="' + esc(placeholder) + '" value="' + esc(s.q) + '">'
     + '<button class="btn primary" type="submit">搜索</button></form></header>'
     + segRow([['all', '全部'], ['manga', '漫画'], ['anime', '动漫'], ['novel', '小说']], kind, 'search-kind')
+    + srcRow
     + '<div class="hint">' + esc(scopeHint) + '</div>'
     + historyHtml
     + body;
@@ -2031,7 +2089,8 @@ function zoneSearchBar() {
   else if (z.tab === 'r18') ph = '在 R18 专区搜索…';
   return '<div class="zone-search"><form id="zone-search-form" class="search-form">'
     + '<input id="zone-search-input" class="search-input" type="search" placeholder="' + esc(ph) + '" value="' + esc(s.q || '') + '">'
-    + '<button class="btn primary" type="submit">搜索</button></form></div>';
+    + '<button class="btn primary" type="submit">搜索</button></form>'
+    + searchHistoryHtml('zone') + '</div>';
 }
 
 function zoneSearchBodyHtml() {
@@ -2483,6 +2542,16 @@ function viewSettings() {
     + '<div class="block"><div class="block-title">阅读</div>'
     + '<div class="set-row"><div><b>漫画默认阅读模式</b><small>阅读器里也能随时切换</small></div>'
     + '<select class="sel" data-set="readerMode">' + readerModes.map(([v, t]) => '<option value="' + v + '"' + (settings.readerMode === v ? ' selected' : '') + '>' + t + '</option>').join('') + '</select></div>'
+    + '<div class="set-row"><div><b>音量键控制</b><small>阅读漫画 / 小说时用音量加、减键滚动或翻页；动漫播放不接管音量键</small></div>'
+    + '<input class="chk" type="checkbox" data-set="volumeKeys"' + (settings.volumeKeys !== false ? ' checked' : '') + '></div>'
+    + '<div class="set-row"><div><b>音量键方向</b><small>跟随阅读模式：滚屏上下滚动、单页左右翻页；也可固定为上下滚动或左右翻页</small></div>'
+    + '<select class="sel" data-set="volumeKeyMode">'
+    + [['follow', '跟随阅读模式'], ['scroll', '上下滚动'], ['page', '左右翻页']].map(([v, t]) => '<option value="' + v + '"' + ((settings.volumeKeyMode || 'follow') === v ? ' selected' : '') + '>' + t + '</option>').join('')
+    + '</select></div>'
+    + '<div class="set-row"><div><b>漫画启用音量键</b><small>只对漫画阅读器生效，可单独关闭</small></div>'
+    + '<input class="chk" type="checkbox" data-set="volumeKeyManga"' + (settings.volumeKeyManga !== false ? ' checked' : '') + '></div>'
+    + '<div class="set-row"><div><b>小说启用音量键</b><small>只对小说阅读器生效，可单独关闭</small></div>'
+    + '<input class="chk" type="checkbox" data-set="volumeKeyNovel"' + (settings.volumeKeyNovel !== false ? ' checked' : '') + '></div>'
     + '<div class="set-row"><div><b>阅读亮度</b><small>' + Math.round((Number(settings.brightness) || 1) * 100) + '%</small></div>'
     + '<input class="rg" type="range" min="40" max="140" value="' + Math.round((Number(settings.brightness) || 1) * 100) + '" data-set="brightness" data-type="percent"></div>'
     + '<div class="set-row"><div><b>小说字号</b><small>' + settings.novelFont + 'px</small></div>'
@@ -2845,6 +2914,23 @@ async function handleAction(act, el) {
       if ((state.search.kind || 'all') === kind) return;
       const hadSearched = state.search.searched;
       state.search.kind = kind;
+      if (state.search.sourceId && !searchSources(kind).some((p) => p.id === state.search.sourceId)) state.search.sourceId = '';
+      state.search.items = [];
+      state.search.errors = [];
+      state.search.page = 1;
+      state.search.noMore = false;
+      state.search.searched = false;
+      state.search.loading = false;
+      searchSeq++;
+      if (hadSearched && String(state.search.q || '').trim()) loadSearch(false);
+      else render();
+      return;
+    }
+    case 'search-source': {
+      const src = el.dataset.source || '';
+      if ((state.search.sourceId || '') === src) return;
+      const hadSearched = state.search.searched;
+      state.search.sourceId = src;
       state.search.items = [];
       state.search.errors = [];
       state.search.page = 1;
@@ -2864,6 +2950,18 @@ async function handleAction(act, el) {
       state.search.errors = [];
       state.search.searched = false;
       loadSearch(false);
+      return;
+    }
+    case 'zone-search-history': {
+      const q = el.dataset.q || '';
+      if (!q) return;
+      const s = state.zones.search;
+      s.q = q;
+      s.active = true;
+      s.items = [];
+      s.errors = [];
+      s.searched = false;
+      loadZoneSearch(false);
       return;
     }
     case 'del-search-history':
@@ -3295,6 +3393,7 @@ document.addEventListener('change', (e) => {
     saveSettings();
     if (k === 'concurrency') queue.setConcurrency(settings.concurrency);
     if (k === 'customName') applyBranding();
+    if (k.indexOf('volume') === 0) syncReaderVolumeKeys();
     toast('已保存');
     render();
   }
@@ -3337,6 +3436,7 @@ function boot() {
   } catch (e) { /* ignore */ }
   render();
   loadHome('hot');
+  syncReaderVolumeKeys();
 }
 
 boot();
