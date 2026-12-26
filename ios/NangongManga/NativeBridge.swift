@@ -151,7 +151,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 "platform": "ios",
                 "model": UIDevice.current.model,
                 "systemVersion": UIDevice.current.systemVersion,
-                "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.0.3"
+                "version": Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String ?? "1.1.6"
             ]
             return jsonString(info)
 

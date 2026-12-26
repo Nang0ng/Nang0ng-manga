@@ -25,7 +25,7 @@
   - **v1.0.0**：初始版本
 - 新增内置源（开箱即用、自动启用，无需逐个添加）：禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；JM 图片在阅读 / 下载时自动分片还原；所有漫画封面左下角都会标注来源名
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
-- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.0.4-unsigned.ipa](dist/Nang0ng-manga-ios-v1.0.4-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.0.4>）
+- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.1.6-unsigned.ipa](dist/Nang0ng-manga-ios-v1.1.6-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.1.6>）
 - 开源协议：[MIT](LICENSE)
 - 桌面名称 / 图标：`南宫漫画`（预览版显示「南宫漫画·预览」），头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
