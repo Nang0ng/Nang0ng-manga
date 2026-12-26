@@ -9,6 +9,7 @@ import * as Store from './store.js';
 import { TaskQueue, fetchChapterImages, cbzBytesFromRecord, triggerDownload } from './downloader.js';
 import { MangaReader, NovelReader } from './reader.js';
 import { AnimePlayer, probeAnimeSource } from './anime.js';
+import { downloadAnimeEpisode, buildOfflineAnimePlay, exportAnimeRecord } from './animedl.js';
 import { ANIME_MACCM_SCRIPT } from './anime-sources.js';
 
 /* ========================================================================== */
@@ -17,11 +18,12 @@ import { ANIME_MACCM_SCRIPT } from './anime-sources.js';
 
 const SETTINGS_KEY = 'ng.settings.v1';
 const SHELF_KEY = 'ng.shelf.v1';
+const SHELF_GROUPS_KEY = 'ng.shelf.groups.v1';
 const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.5';
+const VERSION = '1.1.6';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -66,12 +68,19 @@ function loadJSON(key, fallback) {
 
 let settings = { ...DEFAULT_SETTINGS, ...loadJSON(SETTINGS_KEY, {}) };
 if (!Array.isArray(settings.adultSourceIds)) settings.adultSourceIds = [];
-let shelf = loadJSON(SHELF_KEY, {});        // key -> { book, addedAt, progress }
+let shelf = loadJSON(SHELF_KEY, {});        // key -> { book, addedAt, progress, pinnedAt, groupId }
+let shelfGroups = loadJSON(SHELF_GROUPS_KEY, []); // [{ id, name, createdAt }] 自定义书架分组
 let history = loadJSON(HISTORY_KEY, []);    // [{ key, book, chapterId, chapterTitle, chapterIndex, pageIndex, totalPages, ratio, updatedAt }]
 let marks = loadJSON(MARKS_KEY, []);        // [{ id, key, book, chapterId, chapterTitle, chapterIndex, pageIndex, total, createdAt }]
 let searchHistory = loadJSON(SEARCH_HISTORY_KEY, []); // [keyword, ...] 最近搜索在前
 
 if (!shelf || typeof shelf !== 'object') shelf = {};
+for (const rec of Object.values(shelf)) {
+  if (!rec || typeof rec !== 'object') continue;
+  rec.pinnedAt = Number(rec.pinnedAt) || 0;
+  rec.groupId = typeof rec.groupId === 'string' ? rec.groupId : '';
+}
+shelfGroups = normalizeShelfGroups(shelfGroups);
 if (!Array.isArray(history)) history = [];
 if (!Array.isArray(marks)) marks = [];
 if (!Array.isArray(searchHistory)) searchHistory = [];
@@ -79,6 +88,7 @@ searchHistory = searchHistory.filter((x) => typeof x === 'string' && x.trim()).m
 
 function saveSettings() { return storage.set(SETTINGS_KEY, JSON.stringify(settings)); }
 function saveShelf() { storage.set(SHELF_KEY, JSON.stringify(shelf)); }
+function saveShelfGroups() { storage.set(SHELF_GROUPS_KEY, JSON.stringify(shelfGroups)); }
 function saveHistory() { storage.set(HISTORY_KEY, JSON.stringify(history)); }
 function saveMarks() { storage.set(MARKS_KEY, JSON.stringify(marks)); }
 function saveSearchHistory() { storage.set(SEARCH_HISTORY_KEY, JSON.stringify(searchHistory)); }
@@ -472,7 +482,10 @@ const state = {
     search: { q: '', active: false, loading: false, items: [], page: 1, noMore: false, errors: [], seq: 0, searched: false, notice: '' },
   },
   shelfTab: 'shelf',
+  shelfKind: 'all',       // all / manga / anime / novel
+  shelfGroup: 'all',      // all / none / 自定义分组 id
   downloadRecords: null,
+  downloadAutoRefreshed: new Set(),
   storageInfo: null,
   storeItems: null,
   storeLoading: false,
@@ -484,6 +497,87 @@ const state = {
 const BOOKS = new Map();
 
 function bookKeyOf(b) { return String(b.sourceId || '') + '\u241f' + String(b.id || ''); }
+
+/* ------------------------------ 书架自定义分组 ------------------------------ */
+
+const SHELF_GROUP_MAX = 60;
+
+function normalizeShelfGroups(raw) {
+  const out = [];
+  const ids = new Set();
+  const names = new Set();
+  for (const item of (Array.isArray(raw) ? raw : [])) {
+    if (!item || typeof item !== 'object') continue;
+    const id = String(item.id || '').trim();
+    const name = String(item.name || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+    if (!id || !name || ids.has(id) || names.has(name)) continue;
+    ids.add(id);
+    names.add(name);
+    out.push({ id, name, createdAt: Number(item.createdAt) || Date.now() });
+    if (out.length >= SHELF_GROUP_MAX) break;
+  }
+  return out;
+}
+
+function newShelfGroupId() {
+  return 'g' + Date.now().toString(36) + Math.random().toString(36).slice(2, 7);
+}
+
+function findShelfGroup(id) {
+  return shelfGroups.find((g) => g.id === id) || null;
+}
+
+function shelfGroupName(id) {
+  const g = findShelfGroup(id);
+  return g ? g.name : '';
+}
+
+function createShelfGroup(rawName) {
+  const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+  if (!name) return { ok: false, msg: '分组名称不能为空' };
+  if (shelfGroups.some((g) => g.name === name)) return { ok: false, msg: '已有同名分组：' + name };
+  if (shelfGroups.length >= SHELF_GROUP_MAX) return { ok: false, msg: '分组数量已达上限（' + SHELF_GROUP_MAX + ' 个）' };
+  const group = { id: newShelfGroupId(), name, createdAt: Date.now() };
+  shelfGroups.push(group);
+  saveShelfGroups();
+  return { ok: true, group };
+}
+
+function renameShelfGroup(id, rawName) {
+  const group = findShelfGroup(id);
+  if (!group) return { ok: false, msg: '分组不存在' };
+  const name = String(rawName || '').replace(/\s+/g, ' ').trim().slice(0, 24);
+  if (!name) return { ok: false, msg: '分组名称不能为空' };
+  if (shelfGroups.some((g) => g.id !== id && g.name === name)) return { ok: false, msg: '已有同名分组：' + name };
+  group.name = name;
+  saveShelfGroups();
+  return { ok: true, group };
+}
+
+function deleteShelfGroup(id) {
+  const group = findShelfGroup(id);
+  if (!group) return false;
+  shelfGroups = shelfGroups.filter((g) => g.id !== id);
+  saveShelfGroups();
+  let moved = 0;
+  for (const rec of Object.values(shelf)) {
+    if (rec && rec.groupId === id) {
+      rec.groupId = '';
+      moved++;
+    }
+  }
+  if (moved) saveShelf();
+  if (state.shelfGroup === id) state.shelfGroup = 'all';
+  return true;
+}
+
+function assignShelfGroup(key, groupId) {
+  const rec = shelf[key];
+  if (!rec) return false;
+  rec.groupId = (groupId && findShelfGroup(groupId)) ? groupId : '';
+  saveShelf();
+  return true;
+}
 
 function rememberBook(b) {
   if (!b || b.id === undefined || b.id === null) return null;
@@ -515,7 +609,13 @@ function adultBlocked(b) { return !adultAllowed() && isAdultBook(b); }
 function visibleShelfRecords() {
   return Object.values(shelf)
     .filter((rec) => rec && rec.book && !adultBlocked(rec.book))
-    .sort((a, b) => (b.addedAt || 0) - (a.addedAt || 0));
+    .sort((a, b) => {
+      const pa = Number(a.pinnedAt) || 0;
+      const pb = Number(b.pinnedAt) || 0;
+      if (!!pa !== !!pb) return pb ? 1 : -1;        // 置顶永远排在最前
+      if (pa && pb && pa !== pb) return pb - pa;    // 后置顶的在前
+      return (b.addedAt || 0) - (a.addedAt || 0);   // 其余按加入时间倒序
+    });
 }
 
 function visibleHistory() {
@@ -839,40 +939,85 @@ function enqueueDownload(book, chapter) {
     toast('已在下载队列：' + chapter.title);
     return;
   }
-  const task = { key, book: { ...book }, chapter: { ...chapter }, status: 'pending', done: 0, total: 0, error: '', startedAt: Date.now() };
+  const task = {
+    key, book: { ...book }, chapter: { ...chapter }, status: 'pending',
+    done: 0, total: 0, bytes: 0, estimatedTotal: 0, segmentDone: 0, segmentTotal: 0,
+    stage: '', error: '', startedAt: Date.now(),
+  };
   dlTasks.set(key, task);
   toast('加入下载：' + chapter.title);
+  const alive = () => !task.canceled && dlTasks.get(key) === task;
   queue.add(async () => {
+    if (!alive()) return;
     task.status = 'running';
     patchDownloadsUI();
     try {
       const rt = getRuntime(book.sourceId);
       const mangaKey = Store.mangaKey(book.sourceId, book.id);
-      if ((book.kind || 'manga') === 'novel') {
+      const kind = book.kind || 'manga';
+      if (kind === 'novel') {
         const text = await rt.content(chapter.id, chapter);
         if (!text) throw new Error('没有正文');
+        if (!alive()) return;
+        const novelBytes = new TextEncoder().encode(String(text)).length;
+        task.bytes = novelBytes;
+        task.estimatedTotal = novelBytes;
         await Store.putChapter({
           key, mangaKey, sourceId: book.sourceId, mangaId: book.id, mangaTitle: book.title,
           kind: 'novel', book: { ...book }, chapter: { ...chapter }, text, created: Date.now(),
         });
         task.done = 1;
         task.total = 1;
+      } else if (kind === 'anime') {
+        const anime = await downloadAnimeEpisode(rt, chapter, {
+          shouldCancel: () => task.canceled,
+          onProgress: (p) => {
+            task.done = p.done || 0;
+            task.total = p.total || 0;
+            if (typeof p.bytes === 'number') task.bytes = p.bytes;
+            if (typeof p.estimatedTotal === 'number' && p.estimatedTotal > 0) task.estimatedTotal = p.estimatedTotal;
+            if (typeof p.segmentDone === 'number') task.segmentDone = p.segmentDone;
+            if (typeof p.segmentTotal === 'number') task.segmentTotal = p.segmentTotal;
+            if (p.stage === 'segments' || p.stage === 'video') task.stage = p.stage;
+            patchDownloadsUI();
+          },
+        });
+        if (!alive()) return;
+        await Store.putChapter({
+          key, mangaKey, sourceId: book.sourceId, mangaId: book.id, mangaTitle: book.title,
+          kind: 'anime', book: { ...book }, chapter: { ...chapter }, anime, created: Date.now(),
+        });
+        task.done = anime.segmentCount || 1;
+        task.total = anime.segmentCount || 1;
+        task.bytes = anime.size || task.bytes;
+        task.estimatedTotal = anime.size || task.estimatedTotal;
+        task.stage = 'done';
       } else {
         const images = await fetchChapterImages(rt, chapter, (p) => {
           task.done = p.index;
           task.total = p.total;
+          if (typeof p.bytes === 'number') task.bytes = p.bytes;
+          if (typeof p.estimatedTotal === 'number') task.estimatedTotal = p.estimatedTotal;
+          task.stage = 'page';
           patchDownloadsUI();
-        });
+        }, { shouldCancel: () => task.canceled });
+        if (!alive()) return;
         await Store.putChapter({
           key, mangaKey, sourceId: book.sourceId, mangaId: book.id, mangaTitle: book.title,
           kind: 'manga', book: { ...book }, chapter: { ...chapter }, images, created: Date.now(),
         });
         task.done = images.length;
         task.total = images.length;
+        let imageBytes = 0;
+        for (const im of images) imageBytes += (im && im.blob && im.blob.size) || 0;
+        task.bytes = imageBytes;
+        task.estimatedTotal = imageBytes;
       }
+      if (!alive()) return;
       task.status = 'done';
       toast('下载完成：' + chapter.title);
     } catch (e) {
+      if (!alive()) return;
       task.status = 'error';
       task.error = (e && e.message) || String(e);
       toast('下载失败：' + task.error, true);
@@ -891,12 +1036,43 @@ async function refreshDownloadRecords() {
   if (state.view === 'downloads') render();
 }
 
+/** 按章节 key 打开已下载内容（任务「打开」与已下载列表共用） */
+async function openDownloadedByKey(key) {
+  let recs = state.downloadRecords;
+  if (!Array.isArray(recs)) {
+    await refreshDownloadRecords();
+    recs = state.downloadRecords || [];
+  }
+  let rec = recs.find((r) => r.key === key);
+  if (!rec) {
+    await refreshDownloadRecords();
+    rec = (state.downloadRecords || []).find((r) => r.key === key);
+  }
+  if (!rec) {
+    toast('离线文件还没准备好，请稍后重试', true);
+    return false;
+  }
+  if (adultAllowed() === false && isAdultDownload(rec)) {
+    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return false;
+  }
+  const book = rec.book || { id: rec.mangaId, title: rec.mangaTitle, sourceId: rec.sourceId, kind: rec.kind || 'manga', sourceName: '' };
+  rememberBook(book);
+  openReading(book, [rec.chapter], 0, 0, 0, { offline: rec.kind === 'anime' });
+  return true;
+}
+
 async function exportChapterRecord(rec) {
   try {
     if (rec.kind === 'novel') {
       const text = String(rec.text || '');
       const name = sanitizeFilename(rec.mangaTitle + ' - ' + rec.chapter.title) + '.txt';
       await saveBytesToPhone(name, new TextEncoder().encode(text), 'text/plain');
+    } else if (rec.kind === 'anime') {
+      toast('正在合并视频文件…');
+      const out = await exportAnimeRecord(rec);
+      const name = sanitizeFilename(rec.mangaTitle + ' - ' + rec.chapter.title) + '.' + out.ext;
+      await saveBytesToPhone(name, out.bytes, out.mime);
     } else {
       const bytes = await cbzBytesFromRecord(rec);
       const name = sanitizeFilename(rec.mangaTitle + ' - ' + rec.chapter.title) + '.cbz';
@@ -1110,8 +1286,17 @@ window.__onVolumeKey = function (dir) {
   return '0';
 };
 
+async function getOfflineAnimePlay(book, chapter) {
+  if (!book || !chapter) return null;
+  const key = Store.chapterKey(book.sourceId, book.id, chapter.id);
+  const rec = await Store.getChapter(key).catch(() => null);
+  if (!rec || rec.kind !== 'anime' || !rec.anime) return null;
+  return buildOfflineAnimePlay(rec);
+}
+
 const animePlayer = new AnimePlayer({
   getRuntime,
+  getOfflinePlay: getOfflineAnimePlay,
   onClose: () => { render(); },
   onProgress: recordProgress,
   onToast: (m) => toast(m),
@@ -1119,7 +1304,7 @@ const animePlayer = new AnimePlayer({
   saveSettings: (patch) => { Object.assign(settings, patch); saveSettings(); },
 });
 
-function openReading(book, chapters, startIndex = 0, startPage = 0, startRatio = 0) {
+function openReading(book, chapters, startIndex = 0, startPage = 0, startRatio = 0, opts = {}) {
   if (adultBlocked(book)) {
     toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
     return;
@@ -1130,7 +1315,7 @@ function openReading(book, chapters, startIndex = 0, startPage = 0, startRatio =
   }
   if ((book.kind || 'manga') === 'anime') {
     rememberBook(book);
-    animePlayer.open({ book, chapters, index: startIndex });
+    animePlayer.open({ book, chapters, index: startIndex, offline: !!opts.offline });
     return;
   }
   if ((book.kind || 'manga') === 'novel') {
@@ -1643,7 +1828,7 @@ function toggleShelf(book) {
   }
   rememberBook(book);
   const prog = progressEntryOf(book);
-  shelf[key] = { book, addedAt: Date.now(), progress: prog || null };
+  shelf[key] = { book, addedAt: Date.now(), progress: prog || null, pinnedAt: 0, groupId: '' };
   saveShelf();
   toast('已加入书架');
   return true;
@@ -1743,6 +1928,7 @@ function profileObject() {
     exportedAt: Date.now(),
     settings: { ...settings },
     shelf: Object.values(shelf),
+    shelfGroups: shelfGroups.map((g) => ({ ...g })),
     history,
     marks,
     searchHistory,
@@ -1773,14 +1959,19 @@ function applyProfile(data) {
     saveSettings();
     queue.setConcurrency(settings.concurrency);
   }
+  shelfGroups = normalizeShelfGroups(data.shelfGroups);
   shelf = {};
   for (const s of (Array.isArray(data.shelf) ? data.shelf : [])) {
     if (s && s.book) {
       rememberBook(s.book);
-      shelf[bookKeyOf(s.book)] = s;
+      const rec = { ...s };
+      rec.pinnedAt = Number(rec.pinnedAt) || 0;
+      rec.groupId = rec.groupId && findShelfGroup(rec.groupId) ? rec.groupId : '';
+      shelf[bookKeyOf(s.book)] = rec;
     }
   }
   saveShelf();
+  saveShelfGroups();
   history = Array.isArray(data.history) ? data.history : [];
   for (const h of history) if (h && h.book) rememberBook(h.book);
   saveHistory();
@@ -1885,7 +2076,7 @@ function back() {
     state.view = prev.view;
     state.params = prev.params;
     render();
-    if (state.view === 'downloads') refreshDownloadRecords();
+    if (state.view === 'downloads') { refreshDownloadRecords(); loadStorageInfo(); }
     return true;
   }
   // 专区的分类详情：先退回专区分类列表，不直接跳回首页
@@ -2196,6 +2387,37 @@ function viewZones() {
 
 /* ------------------------------ 书架 / 历史 / 书签 ------------------------------ */
 
+function shelfKindOf(book) {
+  const k = book && book.kind;
+  return k === 'anime' || k === 'novel' ? k : 'manga';
+}
+
+function openShelfGroupPicker(key) {
+  const rec = shelf[key];
+  if (!rec) return;
+  const current = rec.groupId && findShelfGroup(rec.groupId) ? rec.groupId : '';
+  const items = (current ? [{ id: '', name: '移出分组' }] : []).concat(shelfGroups);
+  const html = '<div class="hint">选择《' + esc(rec.book.title) + '》所在的分组。分组只用于书架归类，不影响阅读进度。</div>'
+    + '<div class="group-pick-list">' + items.map((g) =>
+      '<button class="pick-item' + (current === g.id ? ' on' : '') + '" data-act="shelf-move-set" data-key="' + esc(key) + '" data-group="' + esc(g.id) + '">'
+      + '<span class="ellipsis">' + esc(g.name) + '</span><span class="pick-check">' + (current === g.id ? '✓' : '') + '</span></button>').join('') + '</div>'
+    + '<button class="btn wide" data-act="shelf-group-new" data-key="' + esc(key) + '">＋ 新建分组并加入</button>';
+  openSheet({ title: '移动到分组', html, actions: [{ text: '关闭', onClick: () => closeSheet() }] });
+}
+
+function openShelfGroupsSheet() {
+  const rows = shelfGroups.map((g) => {
+    const count = Object.values(shelf).filter((rec) => rec && rec.book && rec.groupId === g.id && !adultBlocked(rec.book)).length;
+    return '<div class="group-row"><div class="group-row-main"><b class="ellipsis">' + esc(g.name) + '</b><small>' + count + ' 本</small></div>'
+      + '<button class="btn small" data-act="shelf-group-rename" data-id="' + esc(g.id) + '">重命名</button>'
+      + '<button class="btn small danger" data-act="shelf-group-del" data-id="' + esc(g.id) + '">删除</button></div>';
+  }).join('');
+  const html = '<div class="hint">自定义书架分组：新建分组后，在书的「分组」里选择即可。删除分组只取消归类，书仍留在书架。</div>'
+    + (rows || '<div class="empty-slim">还没有自定义分组，点下方按钮新建一个。</div>')
+    + '<button class="btn wide" data-act="shelf-group-new">＋ 新建分组</button>';
+  openSheet({ title: '分组管理', html, actions: [{ text: '完成', primary: true, onClick: () => closeSheet() }] });
+}
+
 function viewShelf() {
   const shelfList = visibleShelfRecords();
   const historyList = visibleHistory();
@@ -2203,27 +2425,72 @@ function viewShelf() {
   const seg = segRow([['shelf', '书架 ' + shelfList.length], ['history', '历史 ' + historyList.length], ['marks', '书签 ' + markList.length]], state.shelfTab, 'shelf-tab');
   let body = '';
   if (state.shelfTab === 'shelf') {
-    const list = shelfList;
-    if (!list.length) body = emptyHtml('书架还是空的，去首页或专区找一本加进来。');
-    else {
-      body = '<div class="shelf-list">' + list.map((rec) => {
+    const validGroup = (id) => !!(id && findShelfGroup(id));
+    if (state.shelfGroup !== 'all' && !validGroup(state.shelfGroup)) state.shelfGroup = 'all';
+    const kindCounts = { all: shelfList.length, manga: 0, anime: 0, novel: 0 };
+    for (const rec of shelfList) kindCounts[shelfKindOf(rec.book)]++;
+    const kind = ['manga', 'anime', 'novel'].includes(state.shelfKind) ? state.shelfKind : 'all';
+    state.shelfKind = kind;
+    const byKind = kind === 'all' ? shelfList : shelfList.filter((rec) => shelfKindOf(rec.book) === kind);
+
+    const groupCounts = {};
+    for (const g of shelfGroups) groupCounts[g.id] = 0;
+    for (const rec of byKind) {
+      const gid = validGroup(rec.groupId) ? rec.groupId : '';
+      if (gid) groupCounts[gid]++;
+    }
+    const list = byKind.filter((rec) => {
+      if (state.shelfGroup === 'all') return true;
+      const gid = validGroup(rec.groupId) ? rec.groupId : '';
+      return gid === state.shelfGroup;
+    });
+
+    const kindRow = '<div class="seg-row shelf-kind-row">'
+      + [['all', '全部'], ['manga', '漫画'], ['anime', '动漫'], ['novel', '小说']].map(([id, label]) =>
+        '<button class="seg' + (kind === id ? ' on' : '') + '" data-act="shelf-kind" data-kind="' + id + '">' + label
+        + ' <small>' + (kindCounts[id] || 0) + '</small></button>').join('') + '</div>';
+
+    const groupBar = '<div class="shelf-group-bar"><div class="shelf-group-scroll">'
+      + '<button class="chip' + (state.shelfGroup === 'all' ? ' on' : '') + '" data-act="shelf-group-filter" data-group="all">全部</button>'
+      + shelfGroups.map((g) => '<button class="chip' + (state.shelfGroup === g.id ? ' on' : '') + '" data-act="shelf-group-filter" data-group="' + esc(g.id) + '">'
+        + esc(g.name) + ' <small>' + (groupCounts[g.id] || 0) + '</small></button>').join('')
+      + '</div><button class="btn small" data-act="shelf-groups">管理</button></div>';
+
+    let listHtml = '';
+    if (!shelfList.length) {
+      listHtml = emptyHtml('书架还是空的，去首页或专区找一本加进来，再用上方按钮按漫画 / 动漫 / 小说分类或建分组。');
+    } else if (!list.length) {
+      listHtml = emptyHtml('当前分类 / 分组下还没有书。', '<button class="btn" data-act="shelf-filter-reset">查看全部</button>');
+    } else {
+      listHtml = '<div class="shelf-list">' + list.map((rec) => {
         const b = rec.book;
+        const key = bookKeyOf(b);
         rememberBook(b);
         const p = rec.progress;
-        const progText = p ? (p.chapterTitle || '') + (p.totalPages ? ' · 第 ' + (Math.min(p.pageIndex + 1, p.totalPages)) + '/' + p.totalPages + ' 页' : '') : '还没开始读';
-        return '<div class="shelf-item">'
-          + '<div class="shelf-cover" data-act="book" data-key="' + esc(bookKeyOf(b)) + '"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt="">' + sourceBadge(b, true) + '</div>'
-          + '<div class="shelf-info" data-act="book" data-key="' + esc(bookKeyOf(b)) + '">'
-          + '<div class="shelf-title ellipsis">' + esc(b.title) + '</div>'
+        const kindOfBook = shelfKindOf(b);
+        const kindName = kindOfBook === 'anime' ? '动漫' : (kindOfBook === 'novel' ? '小说' : '漫画');
+        const pinned = !!rec.pinnedAt;
+        const gname = rec.groupId ? shelfGroupName(rec.groupId) : '';
+        const progText = p
+          ? (p.chapterTitle || '') + (p.totalPages ? ' · 第 ' + (Math.min(p.pageIndex + 1, p.totalPages)) + '/' + p.totalPages + ' 页' : '')
+          : (kindOfBook === 'anime' ? '还没开始看' : '还没开始读');
+        return '<div class="shelf-item' + (pinned ? ' pinned' : '') + '">'
+          + '<div class="shelf-cover" data-act="book" data-key="' + esc(key) + '"><img loading="lazy" src="' + esc(coverUrl(b)) + '" alt="">' + sourceBadge(b, true) + '</div>'
+          + '<div class="shelf-info">'
+          + '<div class="shelf-title ellipsis" data-act="book" data-key="' + esc(key) + '">' + (pinned ? '<span class="pin-dot">置顶</span>' : '') + esc(b.title) + '</div>'
           + '<div class="shelf-sub ellipsis">' + esc(b.author || '') + ' · ' + esc(b.sourceName || '') + '</div>'
+          + '<div class="shelf-tags"><span class="shelf-tag kind-' + kindOfBook + '">' + kindName + '</span>'
+          + (gname ? '<span class="shelf-tag group">' + esc(gname) + '</span>' : '') + '</div>'
           + '<div class="shelf-prog ellipsis">' + esc(progText) + '</div>'
-          + '</div>'
           + '<div class="shelf-actions">'
-          + '<button class="btn small primary" data-act="resume" data-key="' + esc(bookKeyOf(b)) + '">' + (p ? '继续' : '阅读') + '</button>'
-          + '<button class="btn small" data-act="unshelf" data-key="' + esc(bookKeyOf(b)) + '">移除</button>'
-          + '</div></div>';
+          + '<button class="btn small primary" data-act="resume" data-key="' + esc(key) + '">' + (p ? '继续' : '阅读') + '</button>'
+          + '<button class="btn small" data-act="shelf-pin" data-key="' + esc(key) + '">' + (pinned ? '取消置顶' : '置顶') + '</button>'
+          + '<button class="btn small" data-act="shelf-group-move" data-key="' + esc(key) + '">分组</button>'
+          + '<button class="btn small danger" data-act="unshelf" data-key="' + esc(key) + '">移除</button>'
+          + '</div></div></div>';
       }).join('') + '</div>';
     }
+    body = (shelfList.length ? kindRow + groupBar : '') + listHtml;
   } else if (state.shelfTab === 'history') {
     if (!historyList.length) body = emptyHtml('还没有阅读历史。');
     else {
@@ -2256,7 +2523,9 @@ function viewShelf() {
       }).join('') + '</div>';
     }
   }
-  return '<header class="topbar"><div class="brand">我的书架</div></header>' + seg + body;
+  return '<header class="topbar"><div class="brand">我的书架</div>'
+    + (state.shelfTab === 'shelf' ? '<div class="topbar-right"><button class="btn small" data-act="shelf-group-new">＋ 新建分组</button></div>' : '')
+    + '</header>' + seg + body;
 }
 
 /* ------------------------------ 我的 ------------------------------ */
@@ -2325,9 +2594,11 @@ function viewDetail() {
     chHtml = refreshHint + d.chapters.map((c, i) => {
       const sel = d.sel.has(i);
       if (isAnime) {
-        return '<div class="ch-row' + (i === 0 ? ' sel' : '') + '">'
+        return '<div class="ch-row' + (sel ? ' sel' : '') + '">'
+          + '<button class="ch-box" data-act="ch-select" data-idx="' + i + '">' + (sel ? '✓' : '') + '</button>'
           + '<button class="ch-title" data-act="ch-read" data-idx="' + i + '">▶ ' + esc(c.title) + '</button>'
           + '<span class="ch-date">' + esc(c.date || '') + '</span>'
+          + '<button class="ch-dl" data-act="dl-ch" data-idx="' + i + '">↓</button>'
           + '</div>';
       }
       return '<div class="ch-row' + (sel ? ' sel' : '') + '">'
@@ -2345,9 +2616,9 @@ function viewDetail() {
     + '<button class="btn' + (onShelf ? ' on' : '') + '" data-act="shelf-toggle">' + (onShelf ? '已收藏' : '加书架') + '</button>'
     + '</div>';
 
-  const selectBar = d.chapters.length && !isAnime
+  const selectBar = d.chapters.length
     ? '<div class="select-bar"><button class="btn small" data-act="sel-all">' + (selCount === d.chapters.length ? '取消全选' : '全选') + '</button>'
-      + '<span class="grow">已选 ' + selCount + ' 话</span>'
+      + '<span class="grow">已选 ' + selCount + (isAnime ? ' 集' : ' 话') + '</span>'
       + '<button class="btn small primary" data-act="dl-selected"' + (selCount ? '' : ' disabled') + '>下载选中</button></div>'
     : '';
 
@@ -2365,12 +2636,48 @@ function viewDetail() {
     + (b.description ? '<div class="desc">' + esc(b.description) + '</div>' : '')
     + (progText ? '<div class="hint">' + (isAnime ? '上次看到：' : '上次读到：') + esc(progText) + '</div>' : '')
     + actions
-    + (isAnime ? '' : '<div class="hint" id="detail-task-summary">' + esc(taskSummary()) + '</div>')
+    + '<div class="hint" id="detail-task-summary">' + esc(taskSummary()) + '</div>'
     + selectBar
     + '<div class="chapter-list">' + chHtml + '</div>';
 }
 
 /* ------------------------------ 下载管理 ------------------------------ */
+
+function recordSizeBytes(r) {
+  if (!r) return 0;
+  if (r.kind === 'anime') {
+    const a = r.anime || {};
+    if (Number(a.size) > 0) return Number(a.size);
+    let n = 0;
+    if (a.blob && a.blob.size) n += a.blob.size;
+    for (const k of Object.keys(a.blobs || {})) n += (a.blobs[k] && a.blobs[k].size) || 0;
+    return n;
+  }
+  if (r.kind === 'novel') {
+    const s = String(r.text || '');
+    try { return new TextEncoder().encode(s).length; } catch (e) { return s.length; }
+  }
+  let n = 0;
+  for (const im of (r.images || [])) n += (im && im.blob && im.blob.size) || 0;
+  return n;
+}
+
+function downloadSpaceText(t) {
+  const bytes = Math.max(0, Number(t.bytes) || 0);
+  const est = Math.max(0, Number(t.estimatedTotal) || 0);
+  if (t.status === 'done') return est || bytes ? '占用空间约 ' + humanSize(est || bytes) : '已完成';
+  if (t.status === 'error') {
+    return bytes > 0
+      ? '失败前已下载约 ' + humanSize(bytes) + '，未写入离线内容'
+      : '未写入离线内容，不占用空间';
+  }
+  if (t.status === 'running') {
+    if (est > 0) return '预计需要约 ' + humanSize(est) + (bytes > 0 ? ' · 已下载约 ' + humanSize(bytes) : '');
+    if (bytes > 0) return '已下载约 ' + humanSize(bytes) + ' · 正在估算总大小…';
+    return '正在计算所需空间…';
+  }
+  return '等待下载 · 开始后显示所需空间';
+}
 
 function dlTaskListHtml() {
   const tasks = [...dlTasks.values()]
@@ -2380,10 +2687,33 @@ function dlTaskListHtml() {
   return tasks.map((t) => {
     const total = t.total || 0;
     const done = Math.min(t.done || 0, total || Infinity);
-    const pct = total ? Math.round((done / total) * 100) : 0;
-    const label = t.status === 'done' ? '完成' : t.status === 'error' ? '失败：' + (t.error || '') : t.status === 'running' ? '下载中 ' + done + '/' + (total || '?') : '等待中';
-    return '<div class="task"><div class="task-head"><span class="ellipsis">' + esc(t.book.title) + ' · ' + esc(t.chapter.title) + '</span><span class="task-state s-' + t.status + '">' + esc(label) + '</span></div>'
+    const pct = total ? Math.min(100, Math.round((done / total) * 100)) : 0;
+    const kindText = (t.book && t.book.kind) === 'anime' ? '动漫' : ((t.book && t.book.kind) === 'novel' ? '小说' : '漫画');
+    const runningText = t.stage === 'video' || !total ? '下载中…' : '下载中 ' + done + '/' + total;
+    const label = t.status === 'done' ? '完成' : t.status === 'error' ? '失败：' + (t.error || '未知错误') : t.status === 'running' ? runningText : '排队中';
+    const keyAttr = esc(t.key);
+    let foot = '';
+    if (t.status === 'done') {
+      foot = '<div class="task-foot"><button class="btn small" data-act="dl-task-open" data-key="' + keyAttr + '">打开</button>'
+        + '<button class="btn small" data-act="dl-task-del" data-key="' + keyAttr + '">清除记录</button></div>';
+    } else if (t.status === 'error') {
+      foot = '<div class="task-foot"><button class="btn small primary" data-act="dl-task-retry" data-key="' + keyAttr + '">重试</button>'
+        + '<button class="btn small danger" data-act="dl-task-del" data-key="' + keyAttr + '">删除失败记录</button></div>';
+    } else {
+      foot = '<div class="task-foot"><button class="btn small danger" data-act="dl-task-cancel" data-key="' + keyAttr + '">取消下载</button></div>';
+    }
+    const segmentLine = t.status === 'running' && t.stage === 'segments' && t.segmentTotal
+      ? '分片 ' + (t.segmentDone || 0) + ' / ' + t.segmentTotal
+      : '';
+    const taskAct = t.status === 'done' ? 'dl-task-open' : (t.status === 'error' ? 'dl-task-retry' : '');
+    return '<div class="task' + (t.status === 'error' ? ' task-error' : '') + (taskAct ? ' task-clickable' : '') + '"'
+      + (taskAct ? ' data-act="' + taskAct + '" data-key="' + keyAttr + '" role="button" tabindex="0"' : '') + '>'
+      + '<div class="task-head"><span class="ellipsis"><span class="shelf-tag kind-' + ((t.book && t.book.kind) || 'manga') + '">' + kindText + '</span> '
+      + esc(t.book.title) + ' · ' + esc(t.chapter.title) + '</span>'
+      + '<span class="task-state s-' + t.status + '">' + esc(label) + '</span></div>'
       + (t.status === 'running' && total ? '<div class="bar"><i style="width:' + pct + '%"></i></div>' : '')
+      + '<div class="task-space">' + esc(downloadSpaceText(t)) + (segmentLine ? ' · ' + segmentLine : '') + '</div>'
+      + foot
       + '</div>';
   }).join('');
 }
@@ -2391,7 +2721,7 @@ function dlTaskListHtml() {
 function viewDownloads() {
   if (state.downloadRecords === null) {
     refreshDownloadRecords();
-    return topbar({ title: '下载管理', back: true }) + skeleton('读取已下载章节…');
+    return topbar({ title: '下载管理', back: true }) + skeleton('读取已下载内容…');
   }
   const allRecs = state.downloadRecords || [];
   const recs = visibleDownloads();
@@ -2401,24 +2731,58 @@ function viewDownloads() {
     if (!groups.has(g)) groups.set(g, { title: r.mangaTitle || '未命名', kind: r.kind || 'manga', list: [] });
     groups.get(g).list.push(r);
   }
-  const doneHtml = groups.size
-    ? [...groups.values()].map((g) =>
-      '<div class="dl-group"><div class="dl-group-title">' + esc(g.title) + ' <span class="badge">' + (g.kind === 'novel' ? '小说' : '漫画') + ' · ' + g.list.length + ' 章</span></div>'
-      + g.list.map((r) =>
-        '<div class="row" data-act="dl-read" data-key="' + esc(r.key) + '">'
-        + '<div class="row-main"><div class="row-title ellipsis">' + esc(r.chapter ? r.chapter.title : r.chapterId) + '</div>'
-        + '<div class="row-sub ellipsis">' + esc(nowText(r.created)) + '</div></div>'
-        + '<div class="row-actions">'
-        + '<button class="btn small" data-act="dl-export" data-key="' + esc(r.key) + '">导出</button>'
-        + '<button class="btn small danger" data-act="dl-del" data-key="' + esc(r.key) + '">删</button>'
-        + '</div></div>').join('')
-      + '</div>').join('')
-    : emptyHtml('还没有已下载的章节。在详情页勾选章节后点「下载选中」。');
 
+  // 任务已完成但离线列表尚未刷新到时，自动补一次刷新，避免出现「任务完成但已下载为空」
+  const allDoneTasks = [...dlTasks.values()].filter((t) => t && t.status === 'done' && !(t.book && adultBlocked(t.book)));
+  const missingDone = allDoneTasks.filter((t) => !recs.some((r) => r.key === t.key));
+  const firstMissing = [];
+  for (const t of missingDone) {
+    if (!state.downloadAutoRefreshed.has(t.key)) {
+      state.downloadAutoRefreshed.add(t.key);
+      firstMissing.push(t);
+    }
+  }
+  if (firstMissing.length) {
+    setTimeout(() => { if (state.view === 'downloads') refreshDownloadRecords(); }, 350);
+  }
+  const waitingRecords = missingDone.length > 0 && firstMissing.length > 0;
+
+  const doneHtml = groups.size
+    ? [...groups.values()].map((g) => {
+      const kindName = g.kind === 'anime' ? '动漫' : (g.kind === 'novel' ? '小说' : '漫画');
+      const unit = g.kind === 'anime' ? ' 集' : ' 章';
+      return '<div class="dl-group"><div class="dl-group-title">' + esc(g.title) + ' <span class="badge">' + kindName + ' · ' + g.list.length + unit + '</span></div>'
+        + g.list.map((r) => {
+          const size = recordSizeBytes(r);
+          return '<div class="row" data-act="dl-read" data-key="' + esc(r.key) + '">'
+            + '<div class="row-main"><div class="row-title ellipsis">' + esc(r.chapter ? r.chapter.title : r.chapterId) + '</div>'
+            + '<div class="row-sub ellipsis">' + (r.kind === 'anime' ? '离线视频 · 点击播放 · ' : '') + esc(nowText(r.created))
+            + (size > 0 ? ' · 约 ' + humanSize(size) : '') + '</div></div>'
+            + '<div class="row-actions">'
+            + '<button class="btn small" data-act="dl-export" data-key="' + esc(r.key) + '">导出</button>'
+            + '<button class="btn small danger" data-act="dl-del" data-key="' + esc(r.key) + '">删</button>'
+            + '</div></div>';
+        }).join('')
+        + '</div>';
+    }).join('')
+    : (waitingRecords
+      ? '<div class="loading-line"><span class="spin"></span> 下载已完成，正在刷新离线列表…</div>'
+      : emptyHtml('还没有已下载的内容。在详情页勾选章节或剧集后点「下载选中」，动漫会保存为可离线播放的缓存。'));
+
+  const errorCount = [...dlTasks.values()].filter((t) => t && t.status === 'error' && !(t.book && adultBlocked(t.book))).length;
+  const totalSize = recs.reduce((n, r) => n + recordSizeBytes(r), 0);
+  const si = state.storageInfo;
+  const freeBytes = si && typeof si.quota === 'number' && typeof si.usage === 'number' && si.quota > 0
+    ? Math.max(0, si.quota - si.usage) : null;
+  const summaryLine = '<div class="hint dl-summary">已下载 ' + recs.length + ' 项 · 离线文件约 ' + humanSize(totalSize)
+    + (freeBytes !== null ? ' · 剩余可用约 ' + humanSize(freeBytes) : '') + '</div>';
   return topbar({ title: '下载管理', back: true })
-    + '<div class="block"><div class="block-title">任务 <span id="task-summary" class="hint">' + esc(taskSummary()) + '</span></div>'
+    + summaryLine
+    + '<div class="block"><div class="block-title">任务 <span id="task-summary" class="hint">' + esc(taskSummary()) + '</span>'
+    + (errorCount ? '<button class="btn small danger" data-act="dl-task-clear-errors">清除失败记录（' + errorCount + '）</button>' : '')
+    + '</div>'
     + '<div id="dl-task-list">' + dlTaskListHtml() + '</div></div>'
-    + '<div class="block"><div class="block-title">已下载章节</div>' + doneHtml + '</div>'
+    + '<div class="block"><div class="block-title">已下载内容</div>' + doneHtml + '</div>'
     + (allRecs.length ? '<button class="btn wide danger" data-act="dl-clear">清空全部下载</button>' : '');
 }
 
@@ -2780,7 +3144,7 @@ async function handleAction(act, el) {
       if (v === 'downloads') { state.downloadRecords = null; }
       go(v);
       if (v === 'store') loadStore();
-      if (v === 'downloads') refreshDownloadRecords();
+      if (v === 'downloads') { refreshDownloadRecords(); loadStorageInfo(); }
       if (v === 'settings' || v === 'me') loadStorageInfo();
       return;
     }
@@ -3029,6 +3393,104 @@ async function handleAction(act, el) {
       state.shelfTab = el.dataset.tab;
       render();
       return;
+    case 'shelf-kind':
+      state.shelfKind = el.dataset.kind || 'all';
+      render();
+      return;
+    case 'shelf-group-filter':
+      state.shelfGroup = el.dataset.group || 'all';
+      render();
+      return;
+    case 'shelf-filter-reset':
+      state.shelfKind = 'all';
+      state.shelfGroup = 'all';
+      render();
+      return;
+    case 'shelf-pin': {
+      const rec = shelf[el.dataset.key];
+      if (!rec) return;
+      if (rec.pinnedAt) {
+        rec.pinnedAt = 0;
+        toast('已取消置顶');
+      } else {
+        rec.pinnedAt = Date.now();
+        toast('已置顶');
+      }
+      saveShelf();
+      render();
+      return;
+    }
+    case 'shelf-group-move':
+      openShelfGroupPicker(el.dataset.key);
+      return;
+    case 'shelf-groups':
+      openShelfGroupsSheet();
+      return;
+    case 'shelf-group-new': {
+      const key = el.dataset.key || '';
+      const name = await sheetInput('新建分组', { placeholder: '例如：追更 / 已完结 / 最爱', okText: '创建' });
+      if (name === null) {
+        if (key) openShelfGroupPicker(key); else openShelfGroupsSheet();
+        return;
+      }
+      const res = createShelfGroup(name);
+      if (!res.ok) {
+        toast(res.msg, true);
+        if (key) openShelfGroupPicker(key); else openShelfGroupsSheet();
+        return;
+      }
+      if (key) {
+        assignShelfGroup(key, res.group.id);
+        closeSheet();
+        toast('已创建并加入分组：' + res.group.name);
+        render();
+      } else {
+        render();
+        openShelfGroupsSheet();
+        toast('已创建分组：' + res.group.name);
+      }
+      return;
+    }
+    case 'shelf-group-rename': {
+      const group = findShelfGroup(el.dataset.id);
+      if (!group) return;
+      const name = await sheetInput('重命名分组', { value: group.name, okText: '保存' });
+      if (name === null) { openShelfGroupsSheet(); return; }
+      const res = renameShelfGroup(group.id, name);
+      if (!res.ok) {
+        toast(res.msg, true);
+        openShelfGroupsSheet();
+        return;
+      }
+      toast('已重命名分组');
+      render();
+      openShelfGroupsSheet();
+      return;
+    }
+    case 'shelf-group-del': {
+      const group = findShelfGroup(el.dataset.id);
+      if (!group) return;
+      const count = Object.values(shelf).filter((rec) => rec && rec.book && rec.groupId === group.id).length;
+      const ok = await sheetConfirm('删除分组',
+        '<p>删除「' + esc(group.name) + '」后，组内 ' + count + ' 本书只取消归类，仍留在书架。</p>',
+        '删除分组', '取消');
+      if (!ok) { openShelfGroupsSheet(); return; }
+      deleteShelfGroup(group.id);
+      toast('已删除分组「' + group.name + '」');
+      render();
+      openShelfGroupsSheet();
+      return;
+    }
+    case 'shelf-move-set': {
+      const key = el.dataset.key;
+      const gid = el.dataset.group || '';
+      if (assignShelfGroup(key, gid)) {
+        closeSheet();
+        toast(gid ? '已移到分组：' + shelfGroupName(gid) : '已移出分组');
+        render();
+      }
+      return;
+    }
     case 'shelf-toggle':
       if (state.detail.book) {
         toggleShelf(state.detail.book);
@@ -3127,7 +3589,6 @@ async function handleAction(act, el) {
     case 'dl-ch': {
       const i = Number(el.dataset.idx);
       const d = state.detail;
-      if (d.book && (d.book.kind || 'manga') === 'anime') { toast('番剧暂不支持离线下载'); return; }
       if (d.chapters[i]) enqueueDownload(d.book, d.chapters[i]);
       return;
     }
@@ -3139,15 +3600,9 @@ async function handleAction(act, el) {
       render();
       return;
     }
-    case 'dl-read': {
-      const recs = state.downloadRecords || [];
-      const rec = recs.find((r) => r.key === el.dataset.key);
-      if (!rec) return;
-      const book = rec.book || { id: rec.mangaId, title: rec.mangaTitle, sourceId: rec.sourceId, kind: rec.kind || 'manga', sourceName: '' };
-      rememberBook(book);
-      openReading(book, [rec.chapter], 0, 0);
+    case 'dl-read':
+      await openDownloadedByKey(el.dataset.key);
       return;
-    }
     case 'dl-export': {
       const rec = (state.downloadRecords || []).find((r) => r.key === el.dataset.key);
       if (rec) {
@@ -3159,20 +3614,67 @@ async function handleAction(act, el) {
       }
       return;
     }
+    case 'dl-task-open':
+      await openDownloadedByKey(el.dataset.key);
+      return;
+    case 'dl-task-cancel': {
+      const key = el.dataset.key;
+      const t = dlTasks.get(key);
+      if (!t) return;
+      t.canceled = true;
+      dlTasks.delete(key);
+      toast('已取消下载：' + (t.chapter && t.chapter.title ? t.chapter.title : ''));
+      if (state.view === 'downloads') render();
+      else patchDownloadsUI();
+      return;
+    }
+    case 'dl-task-retry': {
+      const key = el.dataset.key;
+      const t = dlTasks.get(key);
+      if (!t) return;
+      dlTasks.delete(key);
+      enqueueDownload(t.book, t.chapter);
+      if (state.view === 'downloads') render();
+      return;
+    }
+    case 'dl-task-del': {
+      const key = el.dataset.key;
+      if (dlTasks.delete(key)) {
+        toast('已删除下载记录');
+        if (state.view === 'downloads') render();
+        else patchDownloadsUI();
+      }
+      return;
+    }
+    case 'dl-task-clear-errors': {
+      let n = 0;
+      for (const [key, t] of [...dlTasks.entries()]) {
+        if (t && t.status === 'error') { dlTasks.delete(key); n++; }
+      }
+      toast(n ? '已删除 ' + n + ' 条失败记录' : '没有失败记录');
+      if (state.view === 'downloads') render();
+      else patchDownloadsUI();
+      return;
+    }
     case 'dl-del': {
       try {
-        await Store.deleteChapter(el.dataset.key);
+        const key = el.dataset.key;
+        await Store.deleteChapter(key);
+        dlTasks.delete(key);
         await refreshDownloadRecords();
         toast('已删除');
       } catch (e) { toast('删除失败', true); }
       return;
     }
     case 'dl-clear': {
-      const ok = await sheetConfirm('清空全部下载', '<p>会删除全部已下载章节（漫画图片与小说文本）。</p>');
+      const ok = await sheetConfirm('清空全部下载', '<p>会删除全部已下载内容（漫画图片、小说文本与动漫离线视频），并清空任务记录。</p>');
       if (!ok) return;
       try {
         await Store.clearAllChapters();
-        for (const t of dlTasks.keys()) dlTasks.delete(t);
+        for (const [k, t] of [...dlTasks.entries()]) {
+          if (t) t.canceled = true;
+          dlTasks.delete(k);
+        }
         await refreshDownloadRecords();
         loadStorageInfo();
         toast('已清空');
@@ -3183,10 +3685,14 @@ async function handleAction(act, el) {
       loadStorageInfo();
       return;
     case 'clear-cache': {
-      const ok = await sheetConfirm('清理已下载章节', '<p>会删除全部已下载章节（离线阅读内容）。</p>');
+      const ok = await sheetConfirm('清理已下载章节', '<p>会删除全部已下载内容（离线阅读与离线视频），并清空任务记录。</p>');
       if (!ok) return;
       try {
         await Store.clearAllChapters();
+        for (const [k, t] of [...dlTasks.entries()]) {
+          if (t) t.canceled = true;
+          dlTasks.delete(k);
+        }
         await refreshDownloadRecords();
         loadStorageInfo();
         toast('已清理');

@@ -3,21 +3,26 @@ import { zipStore, extFromContentType, sanitizeFilename, sleep, toBase64 } from 
 import { fetchBlob } from './http.js';
 import { decodeJmBlob } from './imgdecode.js';
 
-export async function fetchChapterImages(runtime, chapter, onProgress) {
+export async function fetchChapterImages(runtime, chapter, onProgress, opts = {}) {
+  const shouldCancel = typeof opts.shouldCancel === 'function' ? opts.shouldCancel : () => false;
   const pages = await runtime.pages(chapter.id, chapter);
   if (!pages.length) throw new Error('该章节没有可用图片');
   const images = [];
+  let bytesDone = 0;
+  if (onProgress) onProgress({ stage: 'page', index: 0, total: pages.length, bytes: 0, estimatedTotal: 0 });
   for (let i = 0; i < pages.length; i++) {
-    if (onProgress) onProgress({ stage: 'page', index: i, total: pages.length });
+    if (shouldCancel()) { const e = new Error('已取消下载'); e.cancelled = true; throw e; }
     let lastErr = null;
     let ok = false;
     for (let attempt = 0; attempt < 3 && !ok; attempt++) {
+      if (shouldCancel()) { const e = new Error('已取消下载'); e.cancelled = true; throw e; }
       try {
         let blob = await fetchBlob(pages[i].url, { headers: pages[i].headers || {} });
         if (pages[i].decode) blob = await decodeJmBlob(blob, pages[i].decode.num || 0);
         const type = blob.type || 'image/jpeg';
         const ext = extFromContentType(type);
         images.push({ name: String(i + 1).padStart(3, '0') + '.' + ext, type, blob });
+        bytesDone += blob.size || 0;
         ok = true;
       } catch (e) {
         lastErr = e;
@@ -25,6 +30,15 @@ export async function fetchChapterImages(runtime, chapter, onProgress) {
       }
     }
     if (!ok) throw new Error('第 ' + (i + 1) + ' 页下载失败：' + (lastErr && lastErr.message ? lastErr.message : lastErr));
+    if (onProgress) {
+      onProgress({
+        stage: 'page',
+        index: i + 1,
+        total: pages.length,
+        bytes: bytesDone,
+        estimatedTotal: Math.round((bytesDone / (i + 1)) * pages.length),
+      });
+    }
   }
   return images;
 }

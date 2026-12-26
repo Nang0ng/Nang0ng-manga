@@ -160,8 +160,9 @@ async function fetchPlaylistText(url, headers) {
 /* ========================================================================== */
 
 export class AnimePlayer {
-  constructor({ getRuntime, onClose, onProgress, onToast, getSettings, saveSettings } = {}) {
+  constructor({ getRuntime, getOfflinePlay, onClose, onProgress, onToast, getSettings, saveSettings } = {}) {
     this.getRuntime = getRuntime || (() => { throw new Error('没有接入播放来源'); });
+    this.getOfflinePlay = getOfflinePlay || null;
     this.onClose = onClose || (() => {});
     this.onProgress = onProgress || (() => {});
     this.onToast = onToast || (() => {});
@@ -181,6 +182,8 @@ export class AnimePlayer {
     this.variantIndex = 0;
     this.mediaUrl = '';
     this.mediaHeaders = {};
+    this.preferOffline = false;
+    this._offline = false;
     this._lastSave = 0;
     this._ratio = 0;
     this.fullscreen = false;
@@ -246,13 +249,15 @@ export class AnimePlayer {
   get isOpen() { return !!this.root; }
   get isFullscreen() { return !!this.fullscreen; }
 
-  open({ book, chapters, index = 0 }) {
+  open({ book, chapters, index = 0, offline = false }) {
     if (!book || !chapters || !chapters.length) return;
     this.close(true);
     this.book = book;
     this.chapters = chapters;
     this.index = Math.max(0, Math.min(chapters.length - 1, Number(index) || 0));
-    this.playInfo = null;
+    this.preferOffline = !!offline;
+    this._offline = false;
+    this._releasePlayInfo();
     this.variants = [];
     this.variantIndex = 0;
     this.lineIndex = 0;
@@ -273,6 +278,9 @@ export class AnimePlayer {
     this._pdrag = null;
     this._g = null;
     this.destroyMedia();
+    this._releasePlayInfo();
+    this.preferOffline = false;
+    this._offline = false;
     try {
       this.root.removeEventListener('click', this._onClick);
       const v = this.video;
@@ -483,6 +491,7 @@ export class AnimePlayer {
     if (t) t.textContent = (b && b.title) || '';
     if (s) {
       s.textContent = (ch ? ch.title : '') + ' · 共 ' + this.chapters.length + ' 集'
+        + (this._offline ? ' · 离线缓存' : '')
         + (b && b.sourceName ? ' · ' + b.sourceName : '');
     }
   }
@@ -494,17 +503,26 @@ export class AnimePlayer {
     this.loadEpisode(next, true);
   }
 
+  /** 释放上一集离线播放创建的 blob URL */
+  _releasePlayInfo() {
+    if (this.playInfo && typeof this.playInfo.revoke === 'function') {
+      try { this.playInfo.revoke(); } catch (e) { /* ignore */ }
+    }
+    this.playInfo = null;
+  }
+
   async loadEpisode(idx, autoPlay) {
     if (!this.chapters.length) return;
     idx = Math.max(0, Math.min(this.chapters.length - 1, Number(idx) || 0));
     this.saveProgress(true);
     this.index = idx;
     this._ratio = 0;
-    this.playInfo = null;
+    this._releasePlayInfo();
     this.variants = [];
     this.variantIndex = 0;
     this._pendingSeek = 0;
     this._resumeSeekFlag = false;
+    this._offline = false;
     if (this._resumeEnabled()) {
       const saved = this._readPos();
       if (saved > 5) { this._pendingSeek = saved; this._resumeSeekFlag = true; }
@@ -514,11 +532,21 @@ export class AnimePlayer {
     this.setMsg('正在解析播放地址…', true);
     const myIdx = idx;
     try {
-      const rt = this.getRuntime(this.book.sourceId);
       const ch = this.chapters[idx];
-      const play = await rt.play(ch.id, ch);
-      if (!this.root || this.index !== myIdx) return;
+      let play = null;
+      if (this.preferOffline && typeof this.getOfflinePlay === 'function') {
+        try { play = await this.getOfflinePlay(this.book, ch); } catch (e) { play = null; }
+      }
+      if (!play) {
+        const rt = this.getRuntime(this.book.sourceId);
+        play = await rt.play(ch.id, ch);
+      }
+      if (!this.root || this.index !== myIdx) {
+        if (play && typeof play.revoke === 'function') { try { play.revoke(); } catch (e) { /* ignore */ } }
+        return;
+      }
       this.playInfo = play;
+      this._offline = !!play.offline;
       this.lineIndex = 0;
       await this.startLine(0, autoPlay);
     } catch (e) {
@@ -557,6 +585,24 @@ export class AnimePlayer {
     const video = this.video;
     if (!video) return;
     this.mediaHeaders = headers || {};
+    // 离线缓存：本地清单里的分片 / 密钥 / 初始化分片全部是 blob URL，直接交给 hls.js
+    if (info && info.offlineText) {
+      this.setMsg('正在加载离线缓存…', true);
+      const Hls = await loadHls();
+      if (!this.root) return;
+      if (!Hls || !Hls.isSupported()) {
+        this.setMsg('当前内核不支持离线 HLS 播放', false, true);
+        return;
+      }
+      this.startHls(info.offlineText, info.offlineBase || 'blob:offline/', headers, autoPlay, true);
+      return;
+    }
+    if (info && info.offline && info.type === 'mp4') {
+      this.setMsg('正在加载离线视频…', true);
+      video.src = url;
+      if (autoPlay) this.tryPlay();
+      return;
+    }
     const isHls = (info && info.type === 'hls') || /\.m3u8(\?|#|$)/i.test(url);
     if (!isHls) {
       this.setMsg('加载视频…', true);
@@ -595,7 +641,7 @@ export class AnimePlayer {
     this.startHls(mediaText, mediaUrl, headers, autoPlay);
   }
 
-  startHls(text, baseUrl, headers, autoPlay) {
+  startHls(text, baseUrl, headers, autoPlay, offline = false) {
     const Hls = window.Hls;
     if (!Hls) return;
     this.destroyHlsOnly();
@@ -603,7 +649,7 @@ export class AnimePlayer {
     const rewritten = rewriteMediaPlaylist(text, baseUrl, headers);
     this.blobUrl = URL.createObjectURL(new Blob([rewritten], { type: 'application/vnd.apple.mpegurl' }));
     const hls = new Hls({
-      enableWorker: true,
+      enableWorker: !offline,
       maxBufferLength: 60,
       maxMaxBufferLength: 120,
       backBufferLength: 45,

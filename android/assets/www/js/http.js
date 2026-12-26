@@ -181,3 +181,27 @@ export async function fetchBlob(url, opts = {}) {
   if (!res.ok) throw new Error(`HTTP ${res.status}`);
   return await res.blob();
 }
+
+/** 探测远程文件大小（Content-Length，字节）；拿不到时返回 0。用于下载前显示预计所需空间 */
+export async function probeSize(url, opts = {}) {
+  const headers = opts.headers || {};
+  if (!/^https?:/i.test(String(url || ''))) return 0;
+  try {
+    let res;
+    if (NATIVE) {
+      // 目前只有 Android 壳的 /__proxy 支持 HEAD；iOS 代理会按 GET 下载整段视频，这里直接跳过探测
+      if (ORIGIN !== 'https://ngapp.local') return 0;
+      res = await fetch(buildProxyUrl(url, { headers, method: 'HEAD', timeout: opts.timeout || 12000 }));
+    } else if (DEV_PROXY) {
+      // manga-hub 的 /proxy 只支持 GET/POST，取不到长度时由下载过程动态估算
+      return 0;
+    } else {
+      res = await fetch(url, { method: 'HEAD', headers, redirect: 'follow' });
+    }
+    if (!res || !res.ok) return 0;
+    const n = Number(res.headers.get('x-ng-length') || res.headers.get('content-length') || 0);
+    return Number.isFinite(n) && n > 0 ? n : 0;
+  } catch (e) {
+    return 0;
+  }
+}

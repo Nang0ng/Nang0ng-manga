@@ -478,6 +478,7 @@ public class MainActivity extends Activity {
         String method = "GET";
         String m = uri.getQueryParameter("m");
         if ("POST".equalsIgnoreCase(m)) method = "POST";
+        else if ("HEAD".equalsIgnoreCase(m)) method = "HEAD";
         boolean cacheable = "GET".equals(method);
         String key = sha1Hex(target + "\n" + (hjson == null ? "" : hjson) + "\n" + method);
         long now = System.currentTimeMillis();
@@ -536,7 +537,7 @@ public class MainActivity extends Activity {
 
             int status = conn.getResponseCode();
             InputStream is = status >= 400 ? conn.getErrorStream() : conn.getInputStream();
-            byte[] data = is == null ? new byte[0] : readAll(is);
+            byte[] data = (is == null || "HEAD".equals(method)) ? new byte[0] : readAll(is);
 
             String ct = conn.getContentType();
             String mime = "application/octet-stream";
@@ -563,6 +564,9 @@ public class MainActivity extends Activity {
 
             Map<String, String> rh = new HashMap<>();
             rh.put("Access-Control-Allow-Origin", "*");
+            rh.put("Access-Control-Expose-Headers", "X-NG-Length, Content-Length");
+            long declaredLength = conn.getContentLengthLong();
+            rh.put("X-NG-Length", String.valueOf(declaredLength > 0 ? declaredLength : data.length));
             if (ttl > 0) rh.put("Cache-Control", "public, max-age=" + (ttl / 1000));
             else if (upstreamCC != null) rh.put("Cache-Control", upstreamCC);
 

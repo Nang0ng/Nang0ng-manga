@@ -342,6 +342,55 @@ await click('[data-act="tab"][data-tab="shelf"]');
 await sleep(300);
 await check('书架页有收藏项', async () => (await text()).includes('南宫示例'));
 
+// 书架：漫画 / 动漫 / 小说分类、置顶、自定义分组
+await check('书架提供全部/漫画/动漫/小说筛选和新建分组入口', async () => {
+  const kinds = await ev("[].slice.call(document.querySelectorAll('[data-act=\"shelf-kind\"]')).map(function(b){return b.dataset.kind;})");
+  return Array.isArray(kinds) && kinds.join(',') === 'all,manga,anime,novel'
+    && (await ev("!!document.querySelector('[data-act=\"shelf-group-new\"]')"))
+    && (await ev("!!document.querySelector('[data-act=\"shelf-groups\"]')"));
+});
+await click('[data-act="shelf-kind"][data-kind="anime"]');
+await sleep(200);
+await check('切到动漫分类后不显示漫画书', async () => (await ev("document.querySelectorAll('.shelf-item').length")) === 0 && (await text()).includes('当前分类 / 分组下还没有书'));
+await click('[data-act="shelf-filter-reset"]');
+await sleep(200);
+await click('[data-act="shelf-pin"]');
+await sleep(200);
+await check('书架置顶写入 pinnedAt 并显示取消置顶', async () => {
+  const rec = await ev("(function(){var r=Object.values(JSON.parse(localStorage.getItem('ng.shelf.v1')||'{}'))[0]; return r ? {pinnedAt:r.pinnedAt} : null;})()");
+  const label = await ev("(document.querySelector('[data-act=\"shelf-pin\"]')||{}).textContent || ''");
+  return !!(rec && rec.pinnedAt > 0) && label === '取消置顶';
+});
+await click('[data-act="shelf-group-new"]');
+await sleep(200);
+await ev("(function(){var i=document.getElementById('sheet-input'); if(i) i.value='追更'; return !!i;})()");
+await sleep(50);
+await click('.sheet-actions [data-sheet-act="1"]');
+await sleep(250);
+await check('新建自定义分组并写入本地存储', async () => {
+  const gs = await ev("JSON.parse(localStorage.getItem('ng.shelf.groups.v1')||'[]')");
+  return Array.isArray(gs) && gs.length === 1 && gs[0].name === '追更';
+});
+await click('.sheet-actions [data-sheet-act="0"]');
+await sleep(150);
+await click('[data-act="shelf-group-move"]');
+await sleep(200);
+const gid = await ev("JSON.parse(localStorage.getItem('ng.shelf.groups.v1')||'[]')[0].id");
+await click('[data-act="shelf-move-set"][data-group="' + gid + '"]');
+await sleep(250);
+await check('把书移动到自定义分组并显示分组标签', async () => {
+  const rec = await ev("(function(){var r=Object.values(JSON.parse(localStorage.getItem('ng.shelf.v1')||'{}'))[0]; return r ? {groupId:r.groupId} : null;})()");
+  return !!rec && rec.groupId === gid && (await text()).includes('追更')
+    && !!(await ev("document.querySelector('[data-act=\"shelf-group-filter\"][data-group=\"" + gid + "\"]')"));
+});
+await check('分组筛选栏不出现「未分组」伪分组', async () => {
+  const chips = await ev("[].map.call(document.querySelectorAll('[data-act=\"shelf-group-filter\"]'), function(b){ return b.textContent; })");
+  return Array.isArray(chips) && chips.every(function(t){ return String(t).indexOf('未分组') < 0; })
+    && !(await ev("!!document.querySelector('[data-act=\"shelf-group-filter\"][data-group=\"none\"]')"));
+});
+await click('[data-act="shelf-group-filter"][data-group="all"]');
+await sleep(150);
+
 await click('[data-act="shelf-tab"][data-tab="history"]');
 await sleep(200);
 await check('历史页记录了阅读', async () => (await text()).includes('第 1 话'));
@@ -807,6 +856,97 @@ await check('小说左右单页：工具栏可切回滚屏并保持模式设置'
   return r.after.mode === 'scroll' && r.after.saved === 'scroll' && r.after.cls.indexOf('mode-scroll') >= 0
     && r.after.turnDisplay === 'none' && r.back.mode === 'page' && r.back.total > 1 && r.removed;
 });
+
+// 下载失败记录可删除（模拟断网，让离线示例源的四页图片全部抓取失败）
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(250);
+if (await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.offline\"]')")) {
+  await click('[data-act="home-source"][data-source="demo.offline"]');
+  await sleep(350);
+}
+await waitFor("(function(){return [].slice.call(document.querySelectorAll('.card')).some(function(c){return c.textContent.includes('南宫示例');});})()", 15000);
+await ev(`(function(){
+  window.__origFetchForDL = window.fetch;
+  window.fetch = function(input, init){
+    var u = typeof input === 'string' ? input : ((input && input.url) || '');
+    if (u.indexOf('data:') === 0) return Promise.reject(new Error('模拟断网'));
+    return window.__origFetchForDL.apply(this, arguments);
+  };
+  var cards = [].slice.call(document.querySelectorAll('.card'));
+  var c = cards.find(function(x){ return x.textContent.includes('南宫示例'); });
+  if (c) c.click();
+  return !!c;
+})()`);
+await sleep(400);
+await waitFor("document.querySelectorAll('.ch-row').length >= 3", 10000);
+await click('[data-act="dl-ch"]');
+await sleep(3200);
+await check('下载失败后详情页出现失败任务提示', async () => {
+  const t = await ev("(document.getElementById('detail-task-summary')||{}).textContent || ''");
+  return t.includes('失败');
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="downloads"]');
+await sleep(500);
+await check('下载管理列出失败记录、失败原因与重试/删除按钮', async () => {
+  const t = await text();
+  return (await ev("!!document.querySelector('.task-state.s-error')"))
+    && t.includes('删除失败记录')
+    && t.includes('不占用空间')
+    && (await ev("!!document.querySelector('[data-act=\"dl-task-retry\"]')"))
+    && (await ev("!!document.querySelector('[data-act=\"dl-task-clear-errors\"]')"));
+});
+await click('[data-act="dl-task-del"]');
+await sleep(250);
+await check('删除失败记录后任务列表清空', async () => {
+  return (await ev("document.querySelectorAll('.task').length")) === 0
+    && (await text()).includes('没有下载任务')
+    && !(await text()).includes('删除失败记录');
+});
+await ev("(function(){ if(window.__origFetchForDL){ window.fetch = window.__origFetchForDL; delete window.__origFetchForDL; } return true; })()");
+
+// 正常下载：显示占用空间、完成后可直接从任务打开，已下载列表同步刷新
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="home"]');
+await sleep(250);
+if (await ev("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.offline\"]')")) {
+  await click('[data-act="home-source"][data-source="demo.offline"]');
+  await sleep(350);
+}
+await waitFor("(function(){return [].slice.call(document.querySelectorAll('.card')).some(function(c){return c.textContent.includes('南宫示例');});})()", 15000);
+await ev("(function(){var cards=[].slice.call(document.querySelectorAll('.card')); var c=cards.find(function(x){return x.textContent.includes('南宫示例');}); if(c) c.click(); return !!c;})()");
+await sleep(400);
+await waitFor("document.querySelectorAll('.ch-row').length >= 3", 10000);
+await click('[data-act="dl-ch"]');
+await check('正常下载完成后离线记录写入 IndexedDB', async () => {
+  return await waitFor("(async function(){ var s=await import('/js/store.js'); var l=await s.listChapters(); return l.length > 0; })()", 12000);
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="downloads"]');
+await sleep(700);
+await check('下载任务显示预计/占用空间与可点击的打开/清除按钮', async () => {
+  const t = await text();
+  return (await ev("!!document.querySelector('.task-state.s-done')"))
+    && t.includes('占用空间约')
+    && (await ev("!!document.querySelector('[data-act=\"dl-task-open\"]')"))
+    && (await ev("!!document.querySelector('[data-act=\"dl-read\"]')"))
+    && t.includes('离线文件约')
+    && t.includes('剩余可用约');
+});
+await click('.task [data-act="dl-task-open"]');
+await sleep(500);
+await check('点击已完成任务可直接打开离线阅读', async () => {
+  return (await ev("!!document.getElementById('reader-layer')")) === true;
+});
+await ev("(function(){ var b=document.querySelector('#reader-layer [data-r=\"close\"]'); if(b) b.click(); return true; })()");
+await sleep(250);
 
 await check('无 JS 运行时异常', async () => errors.filter((e) => e.startsWith('EXC')).length === 0);
 
