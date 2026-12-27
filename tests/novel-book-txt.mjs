@@ -214,7 +214,7 @@ await check('整本下载完成后只导出一个 TXT 文件', async () => {
   const s = await ev("Promise.all(window.__pendingSaves).then(function(){ return window.__savedText[0]; })");
   return s && s.name === '测试小说.txt' && typeof s.text === 'string';
 });
-await check('合并 TXT 按目录顺序包含 3 章正文', async () => {
+await check('合并 TXT 按目录顺序包含 3 章正文，且不额外加书头部/分隔符', async () => {
   const s = await ev("window.__savedText[0]");
   const t = String(s && s.text || '');
   const i1 = t.indexOf('第一章 开端');
@@ -224,8 +224,9 @@ await check('合并 TXT 按目录顺序包含 3 章正文', async () => {
     && t.indexOf('正文-第一章 开端') > i1
     && t.indexOf('正文-第二章 发展') > i2
     && t.indexOf('正文-第三章 结尾') > i3
-    && t.startsWith('测试小说')
-    && t.includes('作者：作者甲');
+    && t.startsWith('第一章 开端')
+    && !t.includes('作者：作者甲')
+    && !t.includes('共 3 章');
 });
 
 await check('离线记录写入 IndexedDB 且带章节下标', async () => {
@@ -274,7 +275,7 @@ await check('下载管理导出整本只生成一个 TXT', async () => {
   const s = await ev("Promise.all(window.__pendingSaves).then(function(){ return window.__savedText[1]; })");
   const t = String(s && s.text || '');
   return s.name === '测试小说.txt' && t.indexOf('第一章 开端') < t.indexOf('第三章 结尾')
-    && (t.match(/共 3 章/) || []).length === 1;
+    && !t.includes('共 3 章') && !t.includes('作者：');
 });
 
 // 4. 乱序下载（第 3 → 1 → 2 章）后整本导出依然按目录顺序排
@@ -311,6 +312,58 @@ await check('乱序下载后整本导出仍按目录顺序', async () => {
   const i2 = t.indexOf('第二章 发展');
   const i3 = t.indexOf('第三章 结尾');
   return i1 >= 0 && i2 > i1 && i3 > i2;
+});
+
+// 4.5 插件提供整本原文（bookText）时：整本导出按原文逐字输出，不经过章节拼装、不加头、不改空白
+console.log('== 整本原文导出（bookText） ==');
+const RAW_SCRIPT = [
+  'const BOOK = { id: "raw1", title: "原文演示小说", author: "作者戊", cover: "", description: "整本原文演示", tags: ["测试"] };',
+  'const RAW = "第一卷 开头\\r\\n正文A\\r\\n\\r\\n  插图位  \\r\\n第二卷 后记\\r\\n正文B";',
+  'const CHS = [',
+  '  { id: "r1", title: "第一卷 · 第一卷 开头" },',
+  '  { id: "r2", title: "第二卷 · 第二卷 后记" }',
+  '];',
+  'return {',
+  '  async search(){ return [BOOK]; },',
+  '  async hot(){ return [BOOK]; },',
+  '  async latest(){ return [BOOK]; },',
+  '  async chapters(){ return CHS; },',
+  '  async content(id){ return { text: id === "r1" ? "第一卷 开头\\r\\n正文A" : "第二卷 后记\\r\\n正文B" }; },',
+  '  async bookText(){ return RAW; }',
+  '};',
+].join('\n');
+
+await check('安装整本原文演示小说源', async () => await ev(`(async function(){
+  const engine = await import('/js/engine.js');
+  const storage = {
+    get: function(k){ try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function(k, v){ try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  };
+  const pm = new engine.PluginManager({ storage });
+  const r = pm.install({
+    id: 'demo.novel.raw', name: '整本原文演示小说', version: '1.0.0', kind: 'novel', nsfw: false,
+    author: '测试', description: '整本原文条目', tags: ['测试'],
+    script: ${JSON.stringify(RAW_SCRIPT)}, config: {}, builtin: false, enabled: true,
+  });
+  return !!(r && r.ok);
+})()`));
+await ev('location.reload(), true');
+await sleep(600);
+await bootReady();
+await hookDownloads();
+await click('[data-act="home-kind"][data-tab="novel"]');
+await waitFor("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.novel.raw\"]')", 15000);
+await click('[data-act="home-source"][data-source="demo.novel.raw"]');
+await waitFor("document.body.innerText.includes('原文演示小说')", 15000);
+await ev("(function(){ var c=[].slice.call(document.querySelectorAll('.card')).find(function(x){ return x.textContent.includes('原文演示小说'); }); if(c) c.click(); return !!c; })()");
+await waitFor("document.querySelectorAll('.ch-row').length === 2", 15000);
+await click('#dl-whole-btn');
+await check('插件提供整本原文时 TXT 与原文逐字一致（不加头、不加标题/分隔符、不改空白）', async () => {
+  const ok = await waitFor("Array.isArray(window.__savedText) && window.__savedText.length === 1", 30000);
+  if (!ok) return false;
+  const s = await ev("Promise.all(window.__pendingSaves).then(function(){ return window.__savedText[0]; })");
+  const expect = '第一卷 开头\n正文A\n\n  插图位  \n第二卷 后记\n正文B';
+  return s && s.name === '原文演示小说.txt' && s.text === expect;
 });
 
 // 5. 原生桥分块保存：模拟 Android window.Native（页面加载前注入），整本大 TXT 必须走
@@ -440,17 +493,17 @@ await check('分块保存内容完整且按目录顺序', async () => await ev("
 
 await check('整本导出完成状态正常显示', async () => (await ev("document.getElementById('whole-book-hint') ? document.getElementById('whole-book-hint').textContent : ''")).indexOf('已合并导出') >= 0);
 
-// 6. 流式分卷：单卷超 3MB 自动拆成 书名_01.txt、书名_02.txt
-console.log('== 分卷 TXT（逐章流式写入 + 自动分卷） ==');
-const SPLIT_SCRIPT = [
-  'const BOOK = { id: "split1", title: "分卷演示小说", author: "作者丙", cover: "", description: "分卷演示", tags: ["测试"] };',
+// 6. 大书单文件：正文超过 3MB（旧版会自动拆成 书名_01 / 书名_02），现在仍只导出一个 书名.txt
+console.log('== 大书单文件 TXT（超过 3MB 仍只导出一个 TXT） ==');
+const BIGFILE_SCRIPT = [
+  'const BOOK = { id: "bigfile1", title: "大书演示小说", author: "作者丙", cover: "", description: "大书演示", tags: ["测试"] };',
   'const CHS = [',
-  '  { id: "s1", title: "第一章 卷首" },',
-  '  { id: "s2", title: "第二章 卷中" },',
-  '  { id: "s3", title: "第三章 卷续" },',
-  '  { id: "s4", title: "第四章 卷尾" }',
+  '  { id: "s1", title: "第一章 开篇" },',
+  '  { id: "s2", title: "第二章 中段" },',
+  '  { id: "s3", title: "第三章 续篇" },',
+  '  { id: "s4", title: "第四章 终章" }',
   '];',
-  'function body(n){ return "卷正文-" + n + "。" + "卷内容".repeat(120000); }',
+  'function body(n){ return "大书正文-" + n + "。" + "大书内容".repeat(120000); }',
   'return {',
   '  async search(){ return [BOOK]; },',
   '  async hot(){ return [BOOK]; },',
@@ -460,7 +513,7 @@ const SPLIT_SCRIPT = [
   '};',
 ].join('\n');
 
-await check('安装分卷演示小说源', async () => await ev(`(async function(){
+await check('安装大书演示小说源', async () => await ev(`(async function(){
   if (!window.Native || !window.Native.isNative()) return false;
   const engine = await import('/js/engine.js');
   const storage = {
@@ -469,9 +522,9 @@ await check('安装分卷演示小说源', async () => await ev(`(async function
   };
   const pm = new engine.PluginManager({ storage });
   const r = pm.install({
-    id: 'demo.novel.split', name: '分卷演示小说', version: '1.0.0', kind: 'novel', nsfw: false,
-    author: '测试', description: '分卷条目', tags: ['测试'],
-    script: ${JSON.stringify(SPLIT_SCRIPT)}, config: {}, builtin: false, enabled: true,
+    id: 'demo.novel.bigfile', name: '大书演示小说', version: '1.0.0', kind: 'novel', nsfw: false,
+    author: '测试', description: '大书条目', tags: ['测试'],
+    script: ${JSON.stringify(BIGFILE_SCRIPT)}, config: {}, builtin: false, enabled: true,
   });
   return !!(r && r.ok);
 })()`));
@@ -479,45 +532,106 @@ await ev('location.reload(), true');
 await sleep(600);
 await bootReady();
 await click('[data-act="home-kind"][data-tab="novel"]');
-await waitFor("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.novel.split\"]')", 15000);
-await click('[data-act="home-source"][data-source="demo.novel.split"]');
-await waitFor("document.body.innerText.includes('分卷演示小说')", 15000);
-await ev("(function(){ var c=[].slice.call(document.querySelectorAll('.card')).find(function(x){ return x.textContent.includes('分卷演示小说'); }); if(c) c.click(); return !!c; })()");
+await waitFor("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.novel.bigfile\"]')", 15000);
+await click('[data-act="home-source"][data-source="demo.novel.bigfile"]');
+await waitFor("document.body.innerText.includes('大书演示小说')", 15000);
+await ev("(function(){ var c=[].slice.call(document.querySelectorAll('.card')).find(function(x){ return x.textContent.includes('大书演示小说'); }); if(c) c.click(); return !!c; })()");
 await waitFor("document.querySelectorAll('.ch-row').length === 4", 15000);
 await click('#dl-whole-btn');
 
-await check('超过 3MB 自动拆成 2 卷并按 书名_01 / 书名_02 命名', async () => {
-  const ok = await waitFor('window.__nativeVolumes && window.__nativeVolumes.length === 2', 120000);
+await check('超过 3MB 仍只导出一个 大书演示小说.txt', async () => {
+  const ok = await waitFor('window.__nativeVolumes && window.__nativeVolumes.length === 1', 120000);
   if (!ok) return false;
   const info = await ev(`(function(){
-    var titles = ['第一章 卷首','第二章 卷中','第三章 卷续','第四章 卷尾'];
+    var titles = ['第一章 开篇','第二章 中段','第三章 续篇','第四章 终章'];
+    var v = window.__nativeVolumes[0];
     return {
-      volumes: window.__nativeVolumes.map(function(v){
-        return {
-          name: v.name, bytes: v.bytes, head: v.text.slice(0, 120),
-          has: titles.map(function(t){ return v.text.indexOf(t) >= 0; }),
-          order: titles.map(function(t){ return v.text.indexOf(t); }).filter(function(i){ return i >= 0; }),
-          headerCount: (v.text.match(/共 4 章/g) || []).length
-        };
-      }),
+      count: window.__nativeVolumes.length,
+      name: v.name, bytes: v.bytes, head: v.text.slice(0, 120),
+      has: titles.map(function(t){ return v.text.indexOf(t) >= 0; }),
+      order: titles.map(function(t){ return v.text.indexOf(t); }),
+      headerCount: (v.text.match(/共 4 章/g) || []).length,
       renamed: window.__nativeRenamed.slice()
     };
   })()`);
-  if (!info || !Array.isArray(info.volumes) || info.volumes.length !== 2) return false;
-  const a = info.volumes[0];
-  const b = info.volumes[1];
-  if (a.name !== '分卷演示小说_01.txt' || b.name !== '分卷演示小说_02.txt') return false;
-  if (a.has.join(',') !== 'true,true,false,false') return false;
-  if (b.has.join(',') !== 'false,false,true,true') return false;
-  if (a.headerCount !== 1 || b.headerCount !== 1) return false;
-  if (!a.head.startsWith('分卷演示小说') || a.head.indexOf('作者：作者丙') < 0) return false;
-  if (!b.head.startsWith('分卷演示小说') || b.head.indexOf('作者：作者丙') < 0) return false;
-  if (a.bytes > 3 * 1024 * 1024 + 4096 || b.bytes > 3 * 1024 * 1024 + 4096) return false;
-  if (!info.renamed.some((x) => x.from === '/mock/分卷演示小说.txt' && x.to === '/mock/分卷演示小说_01.txt')) return false;
-  return [a, b].every((v) => v.order.every((pos, i, arr) => i === 0 || pos > arr[i - 1]));
+  if (!info || info.count !== 1) return false;
+  if (info.name !== '大书演示小说.txt') return false;
+  if (info.has.join(',') !== 'true,true,true,true') return false;
+  if (info.headerCount !== 0) return false;
+  if (!info.head.startsWith('第一章 开篇') || info.head.indexOf('作者：作者丙') >= 0) return false;
+  if (info.bytes <= 3 * 1024 * 1024) return false;
+  if (info.renamed.length !== 0) return false;
+  return info.order.every((pos, i, arr) => pos >= 0 && (i === 0 || pos > arr[i - 1]));
 });
 
-await check('分卷完成后状态提示卷数', async () => (await ev("document.getElementById('whole-book-hint') ? document.getElementById('whole-book-hint').textContent : ''")).indexOf('等 2 卷') >= 0);
+await check('大书完成后状态提示单个文件名', async () => {
+  const hint = await ev("document.getElementById('whole-book-hint') ? document.getElementById('whole-book-hint').textContent : ''");
+  return hint.indexOf('已合并导出：大书演示小说.txt') >= 0 && hint.indexOf('_01') < 0 && hint.indexOf('等 ') < 0;
+});
+
+// 7. 章节数超过旧版 250 章阈值：仍只导出一个 TXT（不再按章数拆卷）
+console.log('== 多章书单文件 TXT（超过 250 章仍只导出一个 TXT） ==');
+const MANYCH_SCRIPT = [
+  'const BOOK = { id: "many1", title: "多章演示小说", author: "作者丁", cover: "", description: "多章演示", tags: ["测试"] };',
+  'const CHS = []; for (var i = 1; i <= 260; i++) CHS.push({ id: "m" + i, title: "第" + i + "章" });',
+  'return {',
+  '  async search(){ return [BOOK]; },',
+  '  async hot(){ return [BOOK]; },',
+  '  async latest(){ return [BOOK]; },',
+  '  async chapters(){ return CHS; },',
+  '  async content(id){ var n = String(id).replace("m", ""); return { text: "多章正文-" + n + "。" }; }',
+  '};',
+].join('\n');
+
+await check('安装多章演示小说源', async () => await ev(`(async function(){
+  if (!window.Native || !window.Native.isNative()) return false;
+  const engine = await import('/js/engine.js');
+  const storage = {
+    get: function(k){ try { return localStorage.getItem(k); } catch (e) { return null; } },
+    set: function(k, v){ try { localStorage.setItem(k, v); return true; } catch (e) { return false; } },
+  };
+  const pm = new engine.PluginManager({ storage });
+  const r = pm.install({
+    id: 'demo.novel.many', name: '多章演示小说', version: '1.0.0', kind: 'novel', nsfw: false,
+    author: '测试', description: '多章条目', tags: ['测试'],
+    script: ${JSON.stringify(MANYCH_SCRIPT)}, config: {}, builtin: false, enabled: true,
+  });
+  return !!(r && r.ok);
+})()`));
+await ev('location.reload(), true');
+await sleep(600);
+await bootReady();
+await click('[data-act="home-kind"][data-tab="novel"]');
+await waitFor("!!document.querySelector('[data-act=\"home-source\"][data-source=\"demo.novel.many\"]')", 15000);
+await click('[data-act="home-source"][data-source="demo.novel.many"]');
+await waitFor("document.body.innerText.includes('多章演示小说')", 15000);
+await ev("(function(){ var c=[].slice.call(document.querySelectorAll('.card')).find(function(x){ return x.textContent.includes('多章演示小说'); }); if(c) c.click(); return !!c; })()");
+await waitFor("document.querySelectorAll('.ch-row').length === 260", 15000);
+await click('#dl-whole-btn');
+
+await check('260 章仍只导出一个 多章演示小说.txt', async () => {
+  const ok = await waitFor('window.__nativeVolumes && window.__nativeVolumes.length === 1', 180000);
+  if (!ok) return false;
+  const info = await ev(`(function(){
+    var v = window.__nativeVolumes[0];
+    var t = v.text;
+    return {
+      count: window.__nativeVolumes.length,
+      name: v.name, bytes: v.bytes,
+      headerCount: (t.match(/共 260 章/g) || []).length,
+      first: t.indexOf('第1章'),
+      last: t.indexOf('第260章'),
+      bodyFirst: t.indexOf('多章正文-1。'),
+      bodyLast: t.indexOf('多章正文-260。'),
+      renamed: window.__nativeRenamed.length
+    };
+  })()`);
+  return !!info && info.count === 1 && info.headerCount === 0
+    && info.name === '多章演示小说.txt' && info.bytes > 0
+    && info.first >= 0 && info.first < info.last
+    && info.bodyFirst > info.first && info.bodyLast > info.last
+    && info.renamed === 0;
+});
 
 await check('无 JS 运行时异常', async () => errors.filter((e) => e.startsWith('EXC')).length === 0);
 

@@ -5,7 +5,7 @@
 - 最低系统：**iOS 16.4**（前端用户数据导出用到 `CompressionStream` / `DecompressionStream`，Safari 16.4 起可用）
 - 设备：iPhone，竖屏
 - Bundle ID：默认 `com.nangong.manga.ios`（可在 Xcode 或命令行改成自己的）
-- 版本：1.1.7（build 19），显示名「南宫漫画」，图标沿用品牌头像
+- 版本：1.1.7（build 20），显示名「南宫漫画」，图标沿用品牌头像
 
 ![iOS 模拟器截图](docs/simulator-home.png)
 

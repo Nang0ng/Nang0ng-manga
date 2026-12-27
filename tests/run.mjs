@@ -419,6 +419,75 @@ await testAsync('拷贝小说源：同一卷正文只下载一次（正文缓存
   assert.equal(c2, '第二章 续\n内容二');
   const txtCalls = calls.filter((u) => u === 'https://txt/b2.txt').length;
   assert.equal(txtCalls, 1, '同一卷正文只应下载一次，实际 ' + txtCalls);
+  // 同一运行时直接调用整本原文：应复用已缓存的卷正文，不再下载一遍
+  const whole = await rt.bookText('b2');
+  assert.equal(whole, txt);
+  const txtCallsAfter = calls.filter((u) => u === 'https://txt/b2.txt').length;
+  assert.equal(txtCallsAfter, 1, '整本原文应复用卷正文缓存，实际下载次数 ' + txtCallsAfter);
+});
+
+await testAsync('拷贝小说源：插图条目（无正文行范围）跳过，不把整卷正文当一章', async () => {
+  const txt = ['第一卷 序', '内容一', '内容二', '两张插图'].join('\n');
+  const { ctx } = ctxFactory({
+    '/api/v3/search/books': { code: 200, results: { list: [{ name: '插图小说', path_word: 'b3' }] } },
+    '/api/v3/book/b3/volumes': { code: 200, results: { list: [{ id: 'v1', name: '第一卷' }] } },
+    '/api/v3/book/b3/volume/v1': { code: 200, results: { volume: {
+      name: '第一卷', txt_addr: 'https://txt/b3.txt', txt_encoding: 'utf-8',
+      contents: [
+        { name: '第一章 序', start_lines: 0, end_lines: 2 },
+        { name: '插图01', start_lines: 0, end_lines: 0 },
+        { name: '插图02', start_lines: 0, end_lines: 0 },
+        { name: '第二章 续', start_lines: 2, end_lines: 4 },
+      ],
+    } } },
+    'https://txt/b3.txt': txt,
+  });
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga.novel');
+  const rt = createRuntime(plugin, ctx);
+  const list = await rt.search('插图', 1);
+  const chs = await rt.chapters('b3', list[0]);
+  assert.equal(chs.length, 2, '插图条目应被跳过');
+  assert.ok(chs.every((c) => !String(c.title).includes('插图')));
+  assert.equal(await rt.content(chs[0].id, chs[0]), '第一卷 序\n内容一');
+  assert.equal(await rt.content(chs[1].id, chs[1]), '内容二\n两张插图');
+});
+
+await testAsync('拷贝小说源：整本原文按卷原样拼接（去重卷、保留目录未覆盖的原文）', async () => {
+  const txt1 = '第一卷 开篇\r\n正文一\r\n\r\n插图占位\r\n';
+  const txt2 = '第二卷 后记\n正文二\n未进目录的原文……';
+  const { ctx, calls } = ctxFactory({
+    '/api/v3/book/b4/volumes': { code: 200, results: { list: [
+      { id: 'v1', name: '第一卷' },
+      { id: 'v2', name: '第二卷' },
+      { id: 'v2', name: '第二卷重复条目' },
+    ] } },
+    '/api/v3/book/b4/volume/v1': { code: 200, results: { volume: {
+      name: '第一卷', txt_addr: 'https://txt/b4-1.txt', txt_encoding: 'utf-8',
+      contents: [
+        { name: '第一章 开篇', start_lines: 0, end_lines: 2 },
+        { name: '插图01', start_lines: 0, end_lines: 0 },
+        { name: '插图02', start_lines: 0, end_lines: 0 },
+      ],
+    } } },
+    '/api/v3/book/b4/volume/v2': { code: 200, results: { volume: {
+      name: '第二卷', txt_addr: 'https://txt/b4-2.txt', txt_encoding: 'utf-8',
+      contents: [],
+    } } },
+    'https://txt/b4-1.txt': txt1,
+    'https://txt/b4-2.txt': txt2,
+  });
+  const plugin = builtinPlugins().find((p) => p.id === 'copymanga.novel');
+  const rt = createRuntime(plugin, ctx);
+  const whole = await rt.bookText('b4');
+  assert.equal(whole, txt1 + txt2, '整本原文应逐卷原样拼接（不按章节切片、重复卷去重）');
+  const calls2 = calls.filter((u) => u === 'https://txt/b4-2.txt').length;
+  assert.equal(calls2, 1, '重复卷只应取一次，实际 ' + calls2);
+});
+
+await testAsync('运行时：未实现 bookText 的插件返回 null', async () => {
+  const plugin = builtinPlugins().find((p) => p.id === 'demo.offline');
+  const rt = createRuntime(plugin, { config: {}, settings: {}, encode: encodeURIComponent, pick, getJSON: async () => ({}), getText: async () => '' });
+  assert.equal(await rt.bookText('demo-1'), null);
 });
 
 await testAsync('离线示例源可用', async () => {

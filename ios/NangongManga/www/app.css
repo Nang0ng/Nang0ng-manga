@@ -283,7 +283,7 @@ body.reader-open { overflow: hidden; }
 
 /* 下载 / 区块 */
 .block { padding: 4px 14px 14px; }
-.block-title { font-size: 14px; font-weight: 700; margin: 6px 0 10px; display: flex; align-items: center; gap: 8px; }
+.block-title { font-size: 14px; font-weight: 700; margin: 6px 0 10px; display: flex; align-items: center; flex-wrap: wrap; gap: 8px; }
 .task { background: var(--bg2); border: 1px solid var(--line); border-radius: 10px; padding: 9px 10px; margin-bottom: 8px; }
 .task-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; font-size: 12.5px; }
 .task-state { flex: 0 0 auto; color: var(--muted); }
@@ -303,6 +303,24 @@ body.reader-open { overflow: hidden; }
 .dl-group { margin-bottom: 14px; }
 .dl-group-title { font-size: 13.5px; font-weight: 600; margin-bottom: 8px; display: flex; align-items: center; gap: 8px; }
 .dl-group-title .badge { position: static; }
+/* 下载任务分组：同一本书的记录折叠成一条，点开再看每章 */
+.dl-task-group { border: 1px solid var(--line); border-radius: 10px; background: var(--bg2); margin-bottom: 8px; overflow: hidden; }
+.dl-task-group-head { display: flex; align-items: center; gap: 8px; padding: 10px 11px; cursor: pointer; }
+.dl-task-group-main { flex: 1; min-width: 0; }
+.dl-task-group-title { font-size: 13.5px; font-weight: 600; }
+.dl-task-group-meta { font-size: 11.5px; color: var(--muted); margin-top: 3px; }
+.dl-task-group-caret { flex: 0 0 auto; color: var(--muted); font-size: 12px; }
+.dl-task-items { padding: 0 8px 8px; }
+.dl-task-items .task { margin-bottom: 6px; }
+.dl-task-items .task:last-child { margin-bottom: 0; }
+.dl-task-group.is-collapsed .dl-task-items { display: none; }
+/* 已下载内容分组：多章节的书折叠成一条 */
+.dl-done-group-head { display: flex; align-items: center; gap: 8px; cursor: pointer; }
+.dl-done-group-head .dl-group-title { flex: 1; min-width: 0; margin-bottom: 0; }
+.dl-done-group-head .dl-group-title .ellipsis { flex: 1; min-width: 0; }
+.dl-group-items { margin-top: 8px; display: flex; flex-direction: column; gap: 8px; }
+.dl-group.is-collapsed .dl-group-items { display: none; }
+.block-title > .btn + .btn { margin-left: 0; }
 
 /* 源管理 */
 .src-toolbar { display: flex; flex-wrap: wrap; gap: 8px; padding: 0 14px 12px; }

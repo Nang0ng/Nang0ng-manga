@@ -39,6 +39,18 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         openUrl: function (url) { ngSync('openUrl', { url: String(url || '') }); },
         shareText: function (text) { ngSync('shareText', { text: String(text == null ? '' : text) }); },
         vibrate: function (ms) { ngSync('vibrate', { ms: Number(ms) || 0 }); },
+        saveStart: async function (name, mime) {
+          return await ngPost({ cmd: 'saveStart', name: String(name || 'file.bin'), mime: String(mime || '') });
+        },
+        saveChunk: async function (session, base64) {
+          return await ngPost({ cmd: 'saveChunk', session: String(session || ''), data: String(base64 || '') });
+        },
+        saveFinish: async function (session) {
+          return await ngPost({ cmd: 'saveFinish', session: String(session || '') });
+        },
+        saveAbort: async function (session) {
+          return await ngPost({ cmd: 'saveAbort', session: String(session || '') });
+        },
         saveFile: function (name, base64, mime) {
           return ngSync('saveFile', {
             name: String(name || 'file.bin'),

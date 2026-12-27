@@ -588,10 +588,12 @@ function mapBook(b) {
   };
 }
 const VOL_CACHE = {};
-// 整本正文缓存：同一卷的多个章节只下载一次 txt（10 分钟内复用，最多留 8 本）
+// 整本正文缓存：同一卷的多个章节只下载一次 txt（10 分钟内复用）。
+// 整本下载后紧接着要按卷取原文导出，缓存留够整本书的卷数，避免导出时把全部卷再下载一遍。
 const TXT_CACHE = {};
 const TXT_INFLIGHT = {};
 const TXT_TTL = 10 * 60 * 1000;
+const TXT_CACHE_MAX = 64;
 function fetchBookText(url, enc) {
   const key = String(url) + '|' + String(enc || '');
   const rec = TXT_CACHE[key];
@@ -600,9 +602,9 @@ function fetchBookText(url, enc) {
   const p = ctx.getText(String(url), { encoding: enc, headers: H, timeout: 30000 }).then(function (text) {
     TXT_CACHE[key] = { at: Date.now(), text: text };
     const keys = Object.keys(TXT_CACHE);
-    if (keys.length > 4) {
+    if (keys.length > TXT_CACHE_MAX) {
       keys.sort(function (a, b) { return TXT_CACHE[a].at - TXT_CACHE[b].at; });
-      for (let i = 0; i < keys.length - 4; i++) delete TXT_CACHE[keys[i]];
+      for (let i = 0; i < keys.length - TXT_CACHE_MAX; i++) delete TXT_CACHE[keys[i]];
     }
     return text;
   });
@@ -688,6 +690,11 @@ return {
       const vname = String(vol.name || v.name || '');
       if (contents.length) {
         contents.forEach(function (c, i) {
+          // 插图等条目没有正文行范围（start_lines=end_lines=0）：直接跳过。
+          // 否则 extra.start/end 都是 0，content() 会把整卷正文当成这一章返回，整本合并后每卷重复 N 遍。
+          const cs = Number(c.start_lines || 0);
+          const ce = Number(c.end_lines || 0);
+          if (!(ce > cs)) return;
           n++;
           out.push({
             id: pw + '::' + String(v.id) + '::' + i,
@@ -697,8 +704,8 @@ return {
             extra: {
               txt: vol.txt_addr || '',
               enc: vol.txt_encoding || 'utf-8',
-              start: Number(c.start_lines || 0),
-              end: Number(c.end_lines || 0),
+              start: cs,
+              end: ce,
               vid: String(v.id),
             },
           });
@@ -715,6 +722,39 @@ return {
       }
     });
     return out;
+  },
+  // 整本原文：按卷顺序把每卷的原始 TXT 首尾直接拼接。
+  // 不按章节行范围切片（所以不会因为插图条目 start=end=0 把整卷重复），
+  // 原书自带标题、空行、目录未覆盖的原文都原样保留；整本下载导出 TXT 时优先用它。
+  async bookText(bookId) {
+    const pw = String(bookId || '');
+    const json = await api('/api/v3/book/' + ctx.encode(pw) + '/volumes?platform=3', {
+      expect: function (j) { return !!(j.results && Array.isArray(j.results.list)); }, timeout: 8000, ttl: 120000,
+    });
+    const list = [];
+    const seen = {};
+    ((json.results && json.results.list) || []).forEach(function (v) {
+      const vid = String((v && v.id) || '');
+      if (!vid || seen[vid]) return;
+      seen[vid] = 1;
+      list.push(v);
+    });
+    const out = new Array(list.length);
+    let idx = 0;
+    async function worker() {
+      while (idx < list.length) {
+        const i = idx++;
+        const vol = await volumeInfo(pw, String(list[i].id));
+        const addr = String(vol.txt_addr || '');
+        if (!addr) { out[i] = ''; continue; }
+        const text = await fetchBookText(addr, vol.txt_encoding || 'utf-8');
+        out[i] = String(text == null ? '' : text);
+      }
+    }
+    const workers = [];
+    for (let w = 0; w < Math.min(4, list.length); w++) workers.push(worker());
+    await Promise.all(workers);
+    return out.join('');
   },
   async content(chapterId, chapter) {
     const extra = (chapter && chapter.extra) || {};
@@ -875,7 +915,7 @@ const BUILTINS = [
   {
     id: 'copymanga.novel',
     name: '拷贝漫画 · 小说',
-    version: '1.3.0',
+    version: '1.3.1',
     author: '南宫漫画',
     description: '拷贝漫画书库接口：搜索、热门、最新、题材分类、卷章节与正文（GBK 文本自动转码）。多线路竞速 / 对冲换线 / 故障切换，整卷正文缓存。',
     homepage: 'https://www.copy5000.com',
@@ -1211,6 +1251,11 @@ export function createRuntime(plugin, ctx) {
     async content(chapterId, chapter) {
       if (typeof impl.content !== 'function') throw new Error(plugin.name + ' 不支持正文');
       return normalizeContent(await impl.content(chapterId, chapter));
+    },
+    /** 可选的整本原文接口：返回整本书的原始文本（不经过章节切片）；插件没实现时返回 null */
+    async bookText(bookId) {
+      if (typeof impl.bookText !== 'function') return null;
+      return normalizeContent(await impl.bookText(bookId));
     },
     async play(chapterId, chapter) {
       if (typeof impl.play !== 'function') throw new Error(plugin.name + ' 不支持视频播放');
