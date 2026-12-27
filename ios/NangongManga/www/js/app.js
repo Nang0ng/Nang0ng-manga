@@ -23,7 +23,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.6';
+const VERSION = '1.1.7';
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -476,7 +476,7 @@ const state = {
   nav: [],
   home: { kind: 'manga', tab: 'hot', sourceId: '', items: [], page: 1, loading: false, error: '', noMore: false },
   search: { q: '', kind: 'all', sourceId: '', items: [], page: 1, loading: false, errors: [], searched: false, focus: false },
-  detail: { book: null, chapters: [], loading: false, error: '', sel: new Set() },
+  detail: { book: null, chapters: [], loading: false, error: '', sel: new Set(), downloaded: new Set() },
   zones: {
     tab: 'manga', cats: [], loadingCats: false, catError: '', cat: null, items: [], page: 1, loading: false, error: '', inited: false, noMore: false, loadSeq: 0, catsSeq: 0,
     search: { q: '', active: false, loading: false, items: [], page: 1, noMore: false, errors: [], seq: 0, searched: false, notice: '' },
@@ -864,32 +864,93 @@ function readImageToDataUrl(file, maxSide = 256, maxBytes = 1200 * 1024) {
 
 /* ------------------------------ 保存文件到手机 ------------------------------ */
 
-async function saveBytesToPhone(filename, bytes, mime) {
-  const safeName = sanitizeFilename(filename, 'file.bin');
-  if (HTTP.NATIVE && window.Native && (window.Native.saveFileAsync || window.Native.saveFile)) {
-    try {
-      const b64 = toBase64(bytes);
-      const raw = window.Native.saveFileAsync
-        ? await window.Native.saveFileAsync(safeName, b64, mime)
-        : window.Native.saveFile(safeName, b64, mime);
-      const res = typeof raw === 'string' ? JSON.parse(raw || '{}') : (raw || {});
-      if (res.ok) {
-        toast('已保存：' + res.path);
-      } else {
-        toast('保存失败：' + (res.error || ''), true);
+// 分块写文件：每块原始字节 32KB（base64 约 43KB）。Android WebView 的 JS 桥单次传整本小说的大
+// base64 会触发 Java 侧异常（"Java exception was raised during method invocation"），分块可规避；
+// 块开小一点，避免个别机型 WebView 对 JS 桥单次参数长度的隐性上限。
+const NATIVE_SAVE_CHUNK = 32 * 1024;
+const NATIVE_SAVE_YIELD_EVERY = 8;
+
+function parseNativeSaved(raw) {
+  if (typeof raw === 'string') {
+    if (!raw) return {};
+    try { return JSON.parse(raw); } catch (e) { return { ok: false, error: raw }; }
+  }
+  return raw || {};
+}
+
+/**
+ * 分块调用原生保存会话（Android Bridge: saveStart / saveChunk / saveFinish / saveAbort）。
+ * 中途失败立即 saveAbort 清理半成品，错误以普通对象返回，不再让 JS 桥抛裸异常。
+ */
+async function saveBytesNativeChunked(N, name, bytes, mime) {
+  const src = bytes && typeof bytes.subarray === 'function' ? bytes : new Uint8Array(bytes || []);
+  let sid = '';
+  let stage = '打开保存会话';
+  try {
+    const start = parseNativeSaved(await N.saveStart(name, mime));
+    if (!start.ok || !start.session) return { ok: false, error: start.error || '创建文件失败' };
+    sid = String(start.session);
+    let chunkNo = 0;
+    for (let off = 0; off < src.length; off += NATIVE_SAVE_CHUNK) {
+      stage = '写入第 ' + (chunkNo + 1) + ' 块';
+      const part = src.subarray(off, Math.min(src.length, off + NATIVE_SAVE_CHUNK));
+      const r = parseNativeSaved(await N.saveChunk(sid, toBase64(part)));
+      if (!r.ok) {
+        try { N.saveAbort(sid); } catch (e) { /* ignore */ }
+        sid = '';
+        return { ok: false, error: r.error || '写入文件失败' };
       }
-      return res;
-    } catch (e) {
-      toast('保存失败：' + ((e && e.message) || e), true);
-      return { ok: false, error: String(e) };
+      chunkNo++;
+      if (chunkNo % NATIVE_SAVE_YIELD_EVERY === 0) await new Promise((r2) => setTimeout(r2, 0));
+    }
+    stage = '结束保存';
+    const fin = parseNativeSaved(await N.saveFinish(sid));
+    sid = '';
+    return fin.ok ? fin : { ok: false, error: fin.error || '保存文件失败' };
+  } catch (e) {
+    if (sid) { try { N.saveAbort(sid); } catch (ignored) { /* ignore */ } }
+    return { ok: false, error: stage + '失败：' + String((e && e.message) || e) };
+  }
+}
+
+async function saveBytesToPhone(filename, bytes, mime, opts = {}) {
+  const quiet = !!opts.silent;
+  const say = (msg, isErr) => { if (!quiet) toast(msg, isErr); };
+  const safeName = sanitizeFilename(filename, 'file.bin');
+  const N = (typeof window !== 'undefined' && window.Native) || null;
+  if (HTTP.NATIVE && N) {
+    const canChunk = typeof N.saveStart === 'function' && typeof N.saveChunk === 'function'
+      && typeof N.saveFinish === 'function' && typeof N.saveAbort === 'function';
+    if (canChunk || N.saveFileAsync || N.saveFile) {
+      try {
+        let res;
+        if (canChunk) {
+          res = await saveBytesNativeChunked(N, safeName, bytes, mime);
+        } else {
+          const b64 = toBase64(bytes);
+          const raw = N.saveFileAsync
+            ? await N.saveFileAsync(safeName, b64, mime)
+            : N.saveFile(safeName, b64, mime);
+          res = parseNativeSaved(raw);
+        }
+        if (res.ok) {
+          say('已保存：' + (res.path || safeName));
+        } else {
+          say('保存失败：' + (res.error || ''), true);
+        }
+        return res;
+      } catch (e) {
+        say('保存失败：' + ((e && e.message) || e), true);
+        return { ok: false, error: String((e && e.message) || e) };
+      }
     }
   }
   try {
     triggerDownload(new Blob([bytes], { type: mime }), safeName);
-    toast('已开始下载文件');
+    say('已开始下载文件');
     return { ok: true };
   } catch (e) {
-    toast('保存失败', true);
+    say('保存失败', true);
     return { ok: false };
   }
 }
@@ -926,29 +987,44 @@ function patchDownloadsUI() {
   if (sum) sum.textContent = taskSummary();
   const bar = document.getElementById('detail-task-summary');
   if (bar) bar.textContent = taskSummary();
+  syncWholeBookHint();
 }
 
-function enqueueDownload(book, chapter) {
+/** 结束一个下载任务并通知所有等待者（整本下载靠它统计进度） */
+function settleTask(task, result) {
+  if (!task || typeof task._resolve !== 'function') return;
+  const fn = task._resolve;
+  task._resolve = null;
+  try { fn(result); } catch (e) { /* ignore */ }
+}
+
+function enqueueDownload(book, chapter, opts = {}) {
   if (adultBlocked(book)) {
-    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
-    return;
+    if (!opts.silent) toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return null;
   }
   const key = Store.chapterKey(book.sourceId, book.id, chapter.id);
   const prev = dlTasks.get(key);
   if (prev && (prev.status === 'pending' || prev.status === 'running' || prev.status === 'done')) {
-    toast('已在下载队列：' + chapter.title);
-    return;
+    if (!opts.silent) toast('已在下载队列：' + chapter.title);
+    if (!prev.promise) prev.promise = Promise.resolve({ status: prev.status });
+    return prev;
   }
+  const idxNum = (opts.chapterIndex === null || opts.chapterIndex === undefined || opts.chapterIndex === '')
+    ? NaN : Number(opts.chapterIndex);
   const task = {
     key, book: { ...book }, chapter: { ...chapter }, status: 'pending',
+    chapterIndex: Number.isFinite(idxNum) ? idxNum : null,
+    silent: !!opts.silent,
     done: 0, total: 0, bytes: 0, estimatedTotal: 0, segmentDone: 0, segmentTotal: 0,
     stage: '', error: '', startedAt: Date.now(),
   };
+  task.promise = new Promise((resolve) => { task._resolve = resolve; });
   dlTasks.set(key, task);
-  toast('加入下载：' + chapter.title);
+  if (!opts.silent) toast('加入下载：' + chapter.title);
   const alive = () => !task.canceled && dlTasks.get(key) === task;
   queue.add(async () => {
-    if (!alive()) return;
+    if (!alive()) { settleTask(task, { status: 'canceled' }); return; }
     task.status = 'running';
     patchDownloadsUI();
     try {
@@ -958,13 +1034,14 @@ function enqueueDownload(book, chapter) {
       if (kind === 'novel') {
         const text = await rt.content(chapter.id, chapter);
         if (!text) throw new Error('没有正文');
-        if (!alive()) return;
+        if (!alive()) { settleTask(task, { status: 'canceled' }); return; }
         const novelBytes = new TextEncoder().encode(String(text)).length;
         task.bytes = novelBytes;
         task.estimatedTotal = novelBytes;
         await Store.putChapter({
           key, mangaKey, sourceId: book.sourceId, mangaId: book.id, mangaTitle: book.title,
-          kind: 'novel', book: { ...book }, chapter: { ...chapter }, text, created: Date.now(),
+          kind: 'novel', book: { ...book }, chapter: { ...chapter }, text, size: novelBytes,
+          chapterIndex: task.chapterIndex, created: Date.now(),
         });
         task.done = 1;
         task.total = 1;
@@ -982,10 +1059,11 @@ function enqueueDownload(book, chapter) {
             patchDownloadsUI();
           },
         });
-        if (!alive()) return;
+        if (!alive()) { settleTask(task, { status: 'canceled' }); return; }
         await Store.putChapter({
           key, mangaKey, sourceId: book.sourceId, mangaId: book.id, mangaTitle: book.title,
-          kind: 'anime', book: { ...book }, chapter: { ...chapter }, anime, created: Date.now(),
+          kind: 'anime', book: { ...book }, chapter: { ...chapter }, anime,
+          chapterIndex: task.chapterIndex, created: Date.now(),
         });
         task.done = anime.segmentCount || 1;
         task.total = anime.segmentCount || 1;
@@ -1001,10 +1079,11 @@ function enqueueDownload(book, chapter) {
           task.stage = 'page';
           patchDownloadsUI();
         }, { shouldCancel: () => task.canceled });
-        if (!alive()) return;
+        if (!alive()) { settleTask(task, { status: 'canceled' }); return; }
         await Store.putChapter({
           key, mangaKey, sourceId: book.sourceId, mangaId: book.id, mangaTitle: book.title,
-          kind: 'manga', book: { ...book }, chapter: { ...chapter }, images, created: Date.now(),
+          kind: 'manga', book: { ...book }, chapter: { ...chapter }, images,
+          chapterIndex: task.chapterIndex, created: Date.now(),
         });
         task.done = images.length;
         task.total = images.length;
@@ -1013,27 +1092,46 @@ function enqueueDownload(book, chapter) {
         task.bytes = imageBytes;
         task.estimatedTotal = imageBytes;
       }
-      if (!alive()) return;
+      if (!alive()) { settleTask(task, { status: 'canceled' }); return; }
       task.status = 'done';
-      toast('下载完成：' + chapter.title);
+      settleTask(task, { status: 'done' });
+      if (!task.silent) {
+        toast('下载完成：' + chapter.title);
+        if (state.view === 'detail' && state.detail.book) refreshDetailDownloaded(state.detail.book);
+      }
     } catch (e) {
-      if (!alive()) return;
+      if (!alive()) { settleTask(task, { status: 'canceled' }); return; }
       task.status = 'error';
       task.error = (e && e.message) || String(e);
-      toast('下载失败：' + task.error, true);
+      settleTask(task, { status: 'error', error: task.error });
+      if (!task.silent) toast('下载失败：' + task.error, true);
     }
     patchDownloadsUI();
     if (state.view === 'downloads') refreshDownloadRecords();
   });
+  return task;
 }
 
 async function refreshDownloadRecords() {
   try {
-    state.downloadRecords = await Store.listChapters();
+    state.downloadRecords = await Store.listChapterMeta();
   } catch (e) {
     state.downloadRecords = [];
   }
   if (state.view === 'downloads') render();
+}
+
+/** 详情页「已下载」标记同步：只查 key，不读正文，下载完成后各章节能立刻显示并可离线继续看 */
+async function refreshDetailDownloaded(book) {
+  if (!book) return;
+  const key = bookKeyOf(book);
+  try {
+    const keys = await Store.listKeysByManga(Store.mangaKey(book.sourceId, book.id));
+    if (state.detail && state.detail.book && bookKeyOf(state.detail.book) === key) {
+      state.detail.downloaded = new Set(keys || []);
+      if (state.view === 'detail') render();
+    }
+  } catch (e) { /* 忽略标记查询失败 */ }
 }
 
 /** 按章节 key 打开已下载内容（任务「打开」与已下载列表共用） */
@@ -1058,14 +1156,22 @@ async function openDownloadedByKey(key) {
   }
   const book = rec.book || { id: rec.mangaId, title: rec.mangaTitle, sourceId: rec.sourceId, kind: rec.kind || 'manga', sourceName: '' };
   rememberBook(book);
-  openReading(book, [rec.chapter], 0, 0, 0, { offline: rec.kind === 'anime' });
+  let full = rec;
+  if (rec.kind === 'novel' && !rec.text) {
+    try { full = (await Store.getChapter(rec.key)) || rec; } catch (e) { full = rec; }
+  }
+  openReading(book, [full.chapter], 0, 0, 0, { offline: rec.kind === 'anime' });
   return true;
 }
 
 async function exportChapterRecord(rec) {
   try {
     if (rec.kind === 'novel') {
-      const text = String(rec.text || '');
+      let full = rec;
+      if (!rec.text) {
+        try { full = (await Store.getChapter(rec.key)) || rec; } catch (e) { full = rec; }
+      }
+      const text = String(full.text || '');
       const name = sanitizeFilename(rec.mangaTitle + ' - ' + rec.chapter.title) + '.txt';
       await saveBytesToPhone(name, new TextEncoder().encode(text), 'text/plain');
     } else if (rec.kind === 'anime') {
@@ -1080,6 +1186,485 @@ async function exportChapterRecord(rec) {
     }
   } catch (e) {
     toast('导出失败：' + ((e && e.message) || e), true);
+  }
+}
+
+/* ------------------------------ 整本下载 / 合并 TXT ------------------------------ */
+
+const wholeBookJobs = new Map(); // 书 key -> 整本下载任务
+
+function wholeBookJobActive(job) {
+  return !!job && (job.stage === 'downloading' || job.stage === 'merging');
+}
+
+function wholeBookStatusText(job) {
+  if (!job) return '';
+  if (job.stage === 'downloading') {
+    return '整本下载中 ' + job.done + '/' + job.total + (job.failed ? ' · 失败 ' + job.failed : '');
+  }
+  if (job.stage === 'merging') {
+    const progress = job.mergeTotal ? '（' + (job.mergeDone || 0) + '/' + job.mergeTotal + ' 章）' : '';
+    return '章节已下载，正在逐章写入 TXT…' + progress;
+  }
+  if (job.stage === 'done') {
+    const missing = (job.total && job.count < job.total) ? '（' + job.count + '/' + job.total + ' 章）' : '';
+    return '已合并导出：' + (job.file || 'TXT') + missing;
+  }
+  if (job.stage === 'error') return '整本导出失败：' + (job.error || '未知错误');
+  if (job.stage === 'canceled') return '已取消整本下载';
+  return '';
+}
+
+function syncWholeBookHint() {
+  const btn = document.getElementById('dl-whole-btn');
+  const hint = document.getElementById('whole-book-hint');
+  if (!btn && !hint) return;
+  const b = state.detail && state.detail.book;
+  const job = b ? wholeBookJobs.get(bookKeyOf(b)) : null;
+  if (btn) {
+    btn.textContent = wholeBookJobActive(job)
+      ? '取消整本下载（' + job.done + '/' + job.total + '）'
+      : '下载整本txt';
+  }
+  if (hint) hint.textContent = wholeBookStatusText(job);
+}
+
+/** 标题里能看出第几章就按章节号排，兼容老版本没存章节下标的记录 */
+function chapterNoFromTitle(title) {
+  const s = String(title || '');
+  const m = s.match(/第\s*([0-9]+)\s*[章节话回集]/);
+  if (m) return Number(m[1]);
+  // 兼容「1」「001 标题」「12、标题」这类纯数字开头的章节名
+  const n = s.match(/^\s*([0-9]+)(?=\s*[.、:：\-_]|\s|$)/);
+  return n ? Number(n[1]) : null;
+}
+
+function novelRecordOrder(rec, orderMap) {
+  if (orderMap && rec && rec.chapter && rec.chapter.id !== undefined && rec.chapter.id !== null) {
+    const id = String(rec.chapter.id);
+    if (orderMap.has(id)) return orderMap.get(id);
+  }
+  const ci = rec ? rec.chapterIndex : null;
+  if (typeof ci === 'number' && Number.isFinite(ci)) return ci;
+  return chapterNoFromTitle(rec && rec.chapter ? rec.chapter.title : '');
+}
+
+/** 小说章节记录按阅读顺序排序：目录下标 > 章节号 > 下载时间 */
+function sortNovelRecords(recs, orderMap = null) {
+  const scored = recs.map((r, i) => ({ r, i, n: novelRecordOrder(r, orderMap) }));
+  const known = [];
+  const unknown = [];
+  for (const x of scored) {
+    if (x.n !== null && x.n !== undefined && Number.isFinite(x.n)) known.push(x);
+    else unknown.push(x);
+  }
+  known.sort((a, b) => (a.n - b.n) || (a.i - b.i));
+  unknown.sort((a, b) => ((a.r.created || 0) - (b.r.created || 0)) || (a.i - b.i));
+  return known.map((x) => x.r).concat(unknown.map((x) => x.r));
+}
+
+function normalizeNovelText(text) {
+  return String(text == null ? '' : text)
+    .replace(/\r\n?/g, '\n')
+    .replace(/\u00a0/g, ' ')
+    .replace(/[ \t]+\n/g, '\n')
+    .replace(/\n{3,}/g, '\n\n')
+    .trim();
+}
+
+function buildNovelHeader(book, count, total, fallbackTitle) {
+  const title = (book && book.title) || fallbackTitle || '未命名';
+  const head = [title];
+  if (book && book.author) head.push('作者：' + book.author);
+  if (book && book.sourceName) head.push('来源：' + book.sourceName);
+  const countNote = total && count < total
+    ? '（全书 ' + total + ' 章，缺失 ' + (total - count) + ' 章）' : '';
+  head.push('共 ' + count + ' 章' + countNote);
+  return head.join('\n');
+}
+
+function novelChapterBlock(r) {
+  const ct = normalizeNovelText((r && r.chapter && r.chapter.title) || '').replace(/\n+/g, ' ');
+  const body = normalizeNovelText(r && r.text);
+  return ct ? (ct + '\n\n' + body) : body;
+}
+
+function buildNovelTxt(book, recs, opts = {}) {
+  const list = recs || [];
+  const total = Number(opts.total) || 0;
+  const parts = [buildNovelHeader(book, list.length, total, list[0] && list[0].mangaTitle)];
+  for (const r of list) {
+    const block = novelChapterBlock(r);
+    if (block) parts.push(block);
+  }
+  return parts.join('\n\n\n').replace(/\n{4,}/g, '\n\n\n') + '\n';
+}
+
+// 分卷阈值：单卷约 3MB 或 250 章，先到者换卷。小书仍是一个 书名.txt；
+// 一旦分卷，文件名统一为 书名_01.txt、书名_02.txt…，每卷都可单独打开。
+const NOVEL_VOLUME_MAX_BYTES = 3 * 1024 * 1024;
+const NOVEL_VOLUME_MAX_CHAPTERS = 250;
+const NOVEL_TXT_MIME = 'text/plain';
+
+/**
+ * 小文件流式写入器：Android 走 saveStart/saveChunk/saveFinish，逐章写不拼整本字符串；
+ * 浏览器 / 旧壳退化为按卷缓冲（最多一卷），卷满即触发下载。
+ */
+class NovelTxtStream {
+  constructor(baseName, opts = {}) {
+    this.baseName = sanitizeFilename(baseName || '未命名') || '未命名';
+    this.maxBytes = Math.max(1024, Number(opts.volumeBytes) || NOVEL_VOLUME_MAX_BYTES);
+    this.maxChapters = Math.max(1, Number(opts.volumeChapters) || NOVEL_VOLUME_MAX_CHAPTERS);
+    const N = (typeof window !== 'undefined' && window.Native) || null;
+    this.N = (HTTP.NATIVE && N && typeof N.saveStart === 'function' && typeof N.saveChunk === 'function'
+      && typeof N.saveFinish === 'function' && typeof N.saveAbort === 'function') ? N : null;
+    this.mode = this.N ? 'native' : 'buffer';
+    this.encoder = new TextEncoder();
+    this.current = null;
+    this.volumeNo = 0;
+    this.multi = false;
+    this.names = [];
+    this.paths = [];
+  }
+
+  volumeName(index) {
+    return this.baseName + '_' + String(index).padStart(2, '0') + '.txt';
+  }
+
+  async startVolume() {
+    this.volumeNo++;
+    const name = (this.volumeNo === 1 && !this.multi) ? this.baseName + '.txt' : this.volumeName(this.volumeNo);
+    if (this.mode === 'native') {
+      const st = parseNativeSaved(await this.N.saveStart(name, NOVEL_TXT_MIME));
+      if (!st.ok || !st.session) throw new Error(st.error || '创建 TXT 失败');
+      this.current = {
+        index: this.volumeNo, name, path: st.path || name, sid: String(st.session),
+        bytes: 0, chapters: 0, chunks: null,
+      };
+    } else {
+      this.current = {
+        index: this.volumeNo, name, path: '', sid: '', bytes: 0, chapters: 0, chunks: [],
+      };
+    }
+  }
+
+  async open() {
+    await this.startVolume();
+  }
+
+  async writeBytes(bytes) {
+    if (!bytes || !bytes.length) return;
+    const cur = this.current;
+    if (!cur) throw new Error('TXT 保存会话尚未开始');
+    if (this.mode === 'native') {
+      let chunkNo = 0;
+      for (let off = 0; off < bytes.length; off += NATIVE_SAVE_CHUNK) {
+        const part = bytes.subarray(off, Math.min(bytes.length, off + NATIVE_SAVE_CHUNK));
+        const r = parseNativeSaved(await this.N.saveChunk(cur.sid, toBase64(part)));
+        if (!r.ok) throw new Error(r.error || '写入 TXT 失败');
+        chunkNo++;
+        if (chunkNo % NATIVE_SAVE_YIELD_EVERY === 0) await new Promise((res) => setTimeout(res, 0));
+      }
+    } else {
+      cur.chunks.push(bytes);
+    }
+    cur.bytes += bytes.length;
+  }
+
+  async writeText(text) {
+    if (!text) return;
+    await this.writeBytes(this.encoder.encode(String(text)));
+  }
+
+  async flushCurrent() {
+    const cur = this.current;
+    if (!cur) return null;
+    if (this.mode === 'native') {
+      const fin = parseNativeSaved(await this.N.saveFinish(cur.sid));
+      cur.sid = '';
+      if (!fin.ok) throw new Error(fin.error || '保存 TXT 失败');
+      let finalPath = fin.path || cur.path;
+      let finalName = cur.name;
+      if (this.multi && cur.index === 1 && typeof this.N.saveRename === 'function') {
+        // 发现要分卷时，把首卷从「书名.txt」改成「书名_01.txt」
+        const wanted = this.volumeName(1);
+        try {
+          const rn = parseNativeSaved(this.N.saveRename(finalPath, wanted));
+          if (rn && rn.ok) {
+            finalPath = rn.path || finalPath;
+            finalName = rn.name || wanted;
+          }
+        } catch (e) { /* 旧壳没有 saveRename 时保留首卷原名 */ }
+      }
+      this.current = null;
+      this.names.push(finalName);
+      this.paths.push(finalPath);
+      return { name: finalName, path: finalPath, bytes: cur.bytes, chapters: cur.chapters };
+    }
+    const name = (this.multi || cur.index > 1) ? this.volumeName(cur.index) : (this.baseName + '.txt');
+    let total = 0;
+    for (const c of cur.chunks) total += c.length;
+    const all = new Uint8Array(total);
+    let off = 0;
+    for (const c of cur.chunks) { all.set(c, off); off += c.length; }
+    const res = await saveBytesToPhone(name, all, NOVEL_TXT_MIME, { silent: true });
+    if (!res || res.ok === false) throw new Error((res && res.error) || '保存 TXT 失败');
+    cur.chunks = [];
+    this.current = null;
+    this.names.push(name);
+    this.paths.push(res.path || name);
+    return { name, path: res.path || name, bytes: total, chapters: cur.chapters };
+  }
+
+  async rotate() {
+    this.multi = true;
+    await this.flushCurrent();
+    await this.startVolume();
+  }
+
+  async finish() {
+    return this.flushCurrent();
+  }
+
+  async abort() {
+    const cur = this.current;
+    this.current = null;
+    if (!cur) return;
+    if (this.mode === 'native' && cur.sid) {
+      try { await this.N.saveAbort(cur.sid); } catch (e) { /* ignore */ }
+    }
+  }
+}
+
+/** 当前详情页目录 → {chapterId: 下标}，用于把已下载章节按目录顺序拼起来 */
+function detailChapterOrder(book) {
+  const d = state.detail;
+  if (!d || !d.book || !Array.isArray(d.chapters) || !d.chapters.length) return null;
+  if (book && bookKeyOf(d.book) !== bookKeyOf(book)) return null;
+  const m = new Map();
+  d.chapters.forEach((c, i) => {
+    if (c && c.id !== undefined && c.id !== null) m.set(String(c.id), i);
+  });
+  return m.size ? m : null;
+}
+
+async function exportNovelBookTxt(book, recs, opts = {}) {
+  const list = (recs || [])
+    .filter((r) => r && r.kind === 'novel' && (r.key || r.text))
+    .map((r) => {
+      if (r && r.text && r.key) {
+        const { text, ...meta } = r; // 不把整本正文留在内存里，正文用 key 逐章读
+        return { ...meta, hasText: true };
+      }
+      return r;
+    });
+  if (!list.length) return { ok: false, count: 0, total: 0, error: '还没有可合并的章节' };
+  const orderMap = opts.orderMap || detailChapterOrder(book);
+  const ordered = sortNovelRecords(list, orderMap);
+  const total = Number(opts.total) || (orderMap ? orderMap.size : 0);
+  const keyList = ordered.map((r) => r && r.key).filter(Boolean);
+  let existing = ordered.length;
+  if (keyList.length && typeof Store.countExistingChapters === 'function') {
+    try { existing = await Store.countExistingChapters(keyList); } catch (e) { existing = ordered.length; }
+  }
+  if (!existing) return { ok: false, count: 0, total, error: '没有可合并的章节' };
+  const baseName = sanitizeFilename(((book && book.title) || (list[0] && list[0].mangaTitle) || '未命名')) || '未命名';
+  const head = buildNovelHeader(book, existing, total, list[0] && list[0].mangaTitle);
+  const stream = new NovelTxtStream(baseName, {
+    volumeBytes: opts.volumeBytes,
+    volumeChapters: opts.volumeChapters,
+  });
+  let written = 0;
+  try {
+    if (opts.shouldCancel && opts.shouldCancel()) {
+      return { ok: false, canceled: true, count: 0, total, names: [], paths: [], volumes: 0 };
+    }
+    await stream.open();
+    await stream.writeText(head);
+    const sepBytes = stream.encoder.encode('\n\n\n');
+    for (let i = 0; i < ordered.length; i++) {
+      if (opts.shouldCancel && opts.shouldCancel()) {
+        await stream.abort();
+        return { ok: false, canceled: true, count: written, total, names: stream.names.slice(), paths: stream.paths.slice(), volumes: stream.names.length };
+      }
+      const meta = ordered[i];
+      let full = null;
+      if (meta && meta.key) {
+        try {
+          full = await Store.getChapter(meta.key);
+        } catch (e) {
+          throw new Error('读取章节失败：' + ((e && e.message) || e));
+        }
+      } else if (meta && meta.text !== undefined) {
+        full = meta;
+      }
+      const text = full ? String(full.text || '') : '';
+      if (!text) continue;
+      const block = novelChapterBlock({ ...(full || {}), chapter: (full && full.chapter) || (meta && meta.chapter) });
+      if (!block) continue;
+      const blockBytes = stream.encoder.encode(block);
+      const cur = stream.current;
+      if (cur && cur.chapters > 0
+        && (cur.bytes + sepBytes.length + blockBytes.length > stream.maxBytes
+          || cur.chapters >= stream.maxChapters)) {
+        await stream.rotate();
+        await stream.writeText(head); // 每一卷都带书头，单独打开也能看出是哪本书、共几章
+      }
+      await stream.writeBytes(sepBytes);
+      await stream.writeBytes(blockBytes);
+      if (stream.current) stream.current.chapters++;
+      written++;
+      if (typeof opts.onProgress === 'function') {
+        try { opts.onProgress({ written, total: existing, volume: stream.volumeNo }); } catch (e) { /* ignore */ }
+      }
+      full = null;
+    }
+    if (opts.shouldCancel && opts.shouldCancel()) {
+      await stream.abort();
+      return { ok: false, canceled: true, count: written, total, names: stream.names.slice(), paths: stream.paths.slice(), volumes: stream.names.length };
+    }
+    if (!written) {
+      await stream.abort();
+      return { ok: false, count: 0, total, error: '没有可合并的章节' };
+    }
+    await stream.writeText('\n');
+    await stream.finish();
+    const names = stream.names.slice();
+    const paths = stream.paths.slice();
+    const name = names[0] || (baseName + '.txt');
+    const summary = names.length > 1 ? names[0] + ' 等 ' + names.length + ' 卷' : name;
+    toast('已保存：' + summary);
+    return { ok: true, count: written, total, name, names, paths, volumes: names.length };
+  } catch (e) {
+    await stream.abort();
+    return {
+      ok: false, count: written, total,
+      error: String((e && e.message) || e),
+      names: stream.names.slice(), paths: stream.paths.slice(), volumes: stream.names.length,
+    };
+  }
+}
+
+function cancelWholeBookJob(bk) {
+  const job = wholeBookJobs.get(bk);
+  if (!job || !wholeBookJobActive(job)) return false;
+  job.canceled = true;
+  for (const key of job.keys) {
+    const t = dlTasks.get(key);
+    if (!t) continue;
+    t.canceled = true;
+    if (t.status === 'pending' || t.status === 'running') dlTasks.delete(key);
+    settleTask(t, { status: 'canceled' });
+  }
+  job.stage = 'canceled';
+  syncWholeBookHint();
+  patchDownloadsUI();
+  return true;
+}
+
+async function downloadWholeNovelAsTxt(book) {
+  if (adultBlocked(book)) {
+    toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+    return;
+  }
+  if ((book.kind || 'manga') !== 'novel') {
+    toast('整本合并 TXT 只适用于小说', true);
+    return;
+  }
+  const bk = bookKeyOf(book);
+  if (wholeBookJobActive(wholeBookJobs.get(bk))) {
+    cancelWholeBookJob(bk);
+    toast('已取消整本下载');
+    return;
+  }
+  const chapters = (state.detail && state.detail.book && bookKeyOf(state.detail.book) === bk)
+    ? state.detail.chapters : [];
+  if (!chapters.length) {
+    toast('目录还没加载好，请稍后再试', true);
+    return;
+  }
+  const job = {
+    bookKey: bk, title: book.title, total: chapters.length, done: 0, failed: 0,
+    stage: 'downloading', error: '', file: '', count: 0, keys: [], canceled: false,
+    mergeDone: 0, mergeTotal: chapters.length, mergeVolume: 0,
+  };
+  wholeBookJobs.set(bk, job);
+  render();
+  toast('开始整本下载：共 ' + chapters.length + ' 章，完成后自动合并成 TXT，过大自动分卷');
+  const waits = [];
+  for (let i = 0; i < chapters.length; i++) {
+    const t = enqueueDownload(book, chapters[i], { silent: true, chapterIndex: i });
+    if (!t) continue;
+    job.keys.push(t.key);
+    waits.push(t.promise.then((res) => {
+      job.done = Math.min(job.total, job.done + 1);
+      if (res && res.status === 'error') job.failed++;
+      syncWholeBookHint();
+    }));
+  }
+  await Promise.all(waits);
+  if (job.canceled) {
+    job.stage = 'canceled';
+    syncWholeBookHint();
+    return;
+  }
+  // 下载落库后立刻同步应用内列表与详情页「已下」标记，不读正文，之后可直接离线接着看
+  await refreshDownloadRecords();
+  await refreshDetailDownloaded(book);
+  job.stage = 'merging';
+  job.mergeDone = 0;
+  job.mergeTotal = chapters.length;
+  syncWholeBookHint();
+  // 只保留章节元数据，正文导出时按 key 逐章从 IndexedDB 读取，不再 listChapters().getAll() 整本拉进内存
+  const recs = [];
+  const orderMap = new Map();
+  chapters.forEach((c, i) => {
+    if (!c || c.id === undefined || c.id === null) return;
+    orderMap.set(String(c.id), i);
+    recs.push({
+      key: Store.chapterKey(book.sourceId, book.id, c.id),
+      kind: 'novel', book, chapter: c, chapterIndex: i,
+      mangaKey: Store.mangaKey(book.sourceId, book.id), mangaTitle: book.title,
+    });
+  });
+  if (!recs.length) {
+    job.stage = 'error';
+    job.error = '没有下载到任何章节';
+    syncWholeBookHint();
+    toast('整本下载失败：没有下载到任何章节', true);
+    return;
+  }
+  const res = await exportNovelBookTxt(book, recs, {
+    orderMap,
+    total: chapters.length,
+    shouldCancel: () => !!job.canceled,
+    onProgress: (p) => {
+      job.mergeDone = p.written;
+      job.mergeTotal = p.total;
+      job.mergeVolume = p.volume;
+      syncWholeBookHint();
+    },
+  });
+  if (job.canceled || (res && res.canceled)) {
+    job.stage = 'canceled';
+    job.error = '';
+    syncWholeBookHint();
+    return;
+  }
+  if (!res || res.ok === false) {
+    job.stage = 'error';
+    job.error = (res && res.error) || '没有下载到任何章节';
+    syncWholeBookHint();
+    toast('整本下载失败：' + job.error, true);
+    return;
+  }
+  const names = (res.names && res.names.length) ? res.names : [res.name || ''];
+  job.count = res.count || 0;
+  job.file = names.length > 1 ? names[0] + ' 等 ' + names.length + ' 卷' : (res.name || '');
+  job.stage = 'done';
+  syncWholeBookHint();
+  if (job.count < chapters.length) {
+    toast('已合并 ' + job.count + '/' + chapters.length + ' 章（' + (chapters.length - job.count) + ' 章缺失）', true);
   }
 }
 
@@ -1500,7 +2085,8 @@ async function openDetail(book, { silent = false } = {}) {
   rememberBook(book);
   const key = bookKeyOf(book);
   const cached = readChapterCache(key);
-  state.detail = { book, chapters: cached || [], loading: true, error: '', sel: new Set() };
+  state.detail = { book, chapters: cached || [], loading: true, error: '', sel: new Set(), downloaded: new Set() };
+  refreshDetailDownloaded(book);
   if (!silent) {
     state.nav.push({ view: state.view, params: state.params });
     state.view = 'detail';
@@ -2593,18 +3179,20 @@ function viewDetail() {
       : (d.error ? '<div class="hint err">刷新失败：' + esc(d.error) + '（显示上次缓存）</div>' : '');
     chHtml = refreshHint + d.chapters.map((c, i) => {
       const sel = d.sel.has(i);
+      const dlDone = !!(d.downloaded && c && c.id !== undefined && d.downloaded.has(Store.chapterKey(b.sourceId, b.id, c.id)));
+      const dateText = (dlDone ? '已下' + (c.date ? ' · ' : '') : '') + (c.date || '');
       if (isAnime) {
         return '<div class="ch-row' + (sel ? ' sel' : '') + '">'
           + '<button class="ch-box" data-act="ch-select" data-idx="' + i + '">' + (sel ? '✓' : '') + '</button>'
           + '<button class="ch-title" data-act="ch-read" data-idx="' + i + '">▶ ' + esc(c.title) + '</button>'
-          + '<span class="ch-date">' + esc(c.date || '') + '</span>'
+          + '<span class="ch-date">' + esc(dateText) + '</span>'
           + '<button class="ch-dl" data-act="dl-ch" data-idx="' + i + '">↓</button>'
           + '</div>';
       }
       return '<div class="ch-row' + (sel ? ' sel' : '') + '">'
         + '<button class="ch-box" data-act="ch-select" data-idx="' + i + '">' + (sel ? '✓' : '') + '</button>'
         + '<button class="ch-title" data-act="ch-read" data-idx="' + i + '">' + esc(c.title) + '</button>'
-        + '<span class="ch-date">' + esc(c.date || '') + '</span>'
+        + '<span class="ch-date">' + esc(dateText) + '</span>'
         + '<button class="ch-dl" data-act="dl-ch" data-idx="' + i + '">↓</button>'
         + '</div>';
     }).join('');
@@ -2615,6 +3203,14 @@ function viewDetail() {
     + '<button class="btn primary grow" data-act="read-start">' + (isAnime ? (prog ? '继续播放' : '开始播放') : (prog ? '继续阅读' : (isNovel ? '开始阅读' : '从头阅读'))) + '</button>'
     + '<button class="btn' + (onShelf ? ' on' : '') + '" data-act="shelf-toggle">' + (onShelf ? '已收藏' : '加书架') + '</button>'
     + '</div>';
+
+  const wholeJob = isNovel ? wholeBookJobs.get(key) : null;
+  const wholeTxtHtml = (isNovel && d.chapters.length)
+    ? '<div class="block"><button class="btn wide primary" id="dl-whole-btn" data-act="dl-whole-txt">'
+      + esc(wholeBookJobActive(wholeJob) ? ('取消整本下载（' + wholeJob.done + '/' + wholeJob.total + '）') : '下载整本txt')
+      + '</button>'
+      + '<div class="hint" id="whole-book-hint">' + esc(wholeBookStatusText(wholeJob)) + '</div></div>'
+    : '';
 
   const selectBar = d.chapters.length
     ? '<div class="select-bar"><button class="btn small" data-act="sel-all">' + (selCount === d.chapters.length ? '取消全选' : '全选') + '</button>'
@@ -2637,6 +3233,7 @@ function viewDetail() {
     + (progText ? '<div class="hint">' + (isAnime ? '上次看到：' : '上次读到：') + esc(progText) + '</div>' : '')
     + actions
     + '<div class="hint" id="detail-task-summary">' + esc(taskSummary()) + '</div>'
+    + wholeTxtHtml
     + selectBar
     + '<div class="chapter-list">' + chHtml + '</div>';
 }
@@ -2654,6 +3251,7 @@ function recordSizeBytes(r) {
     return n;
   }
   if (r.kind === 'novel') {
+    if (Number(r.size) > 0) return Number(r.size);
     const s = String(r.text || '');
     try { return new TextEncoder().encode(s).length; } catch (e) { return s.length; }
   }
@@ -2681,9 +3279,28 @@ function downloadSpaceText(t) {
 
 function dlTaskListHtml() {
   const tasks = [...dlTasks.values()]
-    .filter((t) => t && !(t.book && adultBlocked(t.book)))
-    .sort((a, b) => (b.startedAt || 0) - (a.startedAt || 0));
+    .filter((t) => t && !(t.book && adultBlocked(t.book)));
   if (!tasks.length) return '<div class="hint">没有下载任务。</div>';
+  // 同一本书的任务按章节号 1、2、3… 升序排，书目按最近下载时间排
+  const latestByBook = new Map();
+  for (const t of tasks) {
+    const bk = bookKeyOf(t.book || {});
+    const ts = t.startedAt || 0;
+    if (!latestByBook.has(bk) || ts > latestByBook.get(bk)) latestByBook.set(bk, ts);
+  }
+  const taskNo = (t) => {
+    const n = novelRecordOrder({ chapter: t.chapter, chapterIndex: t.chapterIndex }, null);
+    return (typeof n === 'number' && Number.isFinite(n)) ? n : Number.MAX_SAFE_INTEGER;
+  };
+  tasks.sort((a, b) => {
+    const ka = bookKeyOf(a.book || {});
+    const kb = bookKeyOf(b.book || {});
+    if (ka !== kb) return (latestByBook.get(kb) || 0) - (latestByBook.get(ka) || 0);
+    const na = taskNo(a);
+    const nb = taskNo(b);
+    if (na !== nb) return na - nb;
+    return (a.startedAt || 0) - (b.startedAt || 0);
+  });
   return tasks.map((t) => {
     const total = t.total || 0;
     const done = Math.min(t.done || 0, total || Infinity);
@@ -2728,9 +3345,11 @@ function viewDownloads() {
   const groups = new Map();
   for (const r of recs) {
     const g = r.mangaKey || (r.sourceId + '\u241f' + r.mangaId);
-    if (!groups.has(g)) groups.set(g, { title: r.mangaTitle || '未命名', kind: r.kind || 'manga', list: [] });
+    if (!groups.has(g)) groups.set(g, { id: g, title: r.mangaTitle || '未命名', kind: r.kind || 'manga', list: [] });
     groups.get(g).list.push(r);
   }
+  // 已下载列表按章节顺序 1、2、3… 升序展示，不再按完成时间倒序乱排
+  for (const g of groups.values()) g.list = sortNovelRecords(g.list, null);
 
   // 任务已完成但离线列表尚未刷新到时，自动补一次刷新，避免出现「任务完成但已下载为空」
   const allDoneTasks = [...dlTasks.values()].filter((t) => t && t.status === 'done' && !(t.book && adultBlocked(t.book)));
@@ -2751,7 +3370,11 @@ function viewDownloads() {
     ? [...groups.values()].map((g) => {
       const kindName = g.kind === 'anime' ? '动漫' : (g.kind === 'novel' ? '小说' : '漫画');
       const unit = g.kind === 'anime' ? ' 集' : ' 章';
+      const wholeBtn = g.kind === 'novel'
+        ? '<div class="row-actions" style="margin-top:8px;"><button class="btn small primary" data-act="dl-book-export" data-key="' + esc(g.id) + '">导出整本 TXT</button></div>'
+        : '';
       return '<div class="dl-group"><div class="dl-group-title">' + esc(g.title) + ' <span class="badge">' + kindName + ' · ' + g.list.length + unit + '</span></div>'
+        + wholeBtn
         + g.list.map((r) => {
           const size = recordSizeBytes(r);
           return '<div class="row" data-act="dl-read" data-key="' + esc(r.key) + '">'
@@ -3589,15 +4212,42 @@ async function handleAction(act, el) {
     case 'dl-ch': {
       const i = Number(el.dataset.idx);
       const d = state.detail;
-      if (d.chapters[i]) enqueueDownload(d.book, d.chapters[i]);
+      if (d.chapters[i]) enqueueDownload(d.book, d.chapters[i], { chapterIndex: i });
       return;
     }
     case 'dl-selected': {
       const d = state.detail;
       const idxs = [...d.sel].sort((a, b) => a - b);
       if (!idxs.length) { toast('先勾选章节'); return; }
-      for (const i of idxs) if (d.chapters[i]) enqueueDownload(d.book, d.chapters[i]);
+      for (const i of idxs) if (d.chapters[i]) enqueueDownload(d.book, d.chapters[i], { chapterIndex: i });
       render();
+      return;
+    }
+    case 'dl-whole-txt': {
+      const d = state.detail;
+      if (!d.book) return;
+      await downloadWholeNovelAsTxt(d.book);
+      return;
+    }
+    case 'dl-book-export': {
+      const mk = el.dataset.key;
+      const recs = (state.downloadRecords || []).filter((r) => (r.mangaKey || (r.sourceId + '\u241f' + r.mangaId)) === mk && r.kind === 'novel');
+      if (!recs.length) { toast('还没有可合并的章节', true); return; }
+      if (adultAllowed() === false && recs.some((r) => isAdultDownload(r))) {
+        toast('成人内容已关闭，请先在「设置」里开启成人内容总开关', true);
+        return;
+      }
+      const book = recs[0].book || { id: recs[0].mangaId, title: recs[0].mangaTitle || '未命名', sourceId: recs[0].sourceId, kind: 'novel', sourceName: '' };
+      const orderMap = detailChapterOrder(book);
+      const total = orderMap ? orderMap.size : 0;
+      const res = await exportNovelBookTxt(book, recs, { total });
+      if (!res || res.ok === false) {
+        toast('导出失败：' + ((res && res.error) || '没有可合并的章节'), true);
+        return;
+      }
+      if (total && res.count < total) {
+        toast('已合并 ' + res.count + '/' + total + ' 章（' + (total - res.count) + ' 章缺失）', true);
+      }
       return;
     }
     case 'dl-read':
@@ -3623,6 +4273,7 @@ async function handleAction(act, el) {
       if (!t) return;
       t.canceled = true;
       dlTasks.delete(key);
+      settleTask(t, { status: 'canceled' });
       toast('已取消下载：' + (t.chapter && t.chapter.title ? t.chapter.title : ''));
       if (state.view === 'downloads') render();
       else patchDownloadsUI();
@@ -3674,6 +4325,7 @@ async function handleAction(act, el) {
         for (const [k, t] of [...dlTasks.entries()]) {
           if (t) t.canceled = true;
           dlTasks.delete(k);
+          settleTask(t, { status: 'canceled' });
         }
         await refreshDownloadRecords();
         loadStorageInfo();
@@ -3692,6 +4344,7 @@ async function handleAction(act, el) {
         for (const [k, t] of [...dlTasks.entries()]) {
           if (t) t.canceled = true;
           dlTasks.delete(k);
+          settleTask(t, { status: 'canceled' });
         }
         await refreshDownloadRecords();
         loadStorageInfo();

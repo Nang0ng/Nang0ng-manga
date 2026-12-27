@@ -43,12 +43,14 @@ import java.net.HttpURLConnection;
 import java.net.URL;
 import java.nio.charset.StandardCharsets;
 import java.security.MessageDigest;
+import java.util.ArrayList;
 import java.util.Arrays;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.Iterator;
 import java.util.LinkedHashMap;
 import java.util.Map;
+import java.util.UUID;
 
 /**
  * 南宫漫画 Android 壳：WebView + 虚拟 https 源(资产) + 同源网络代理 + 文件桥。
@@ -68,6 +70,15 @@ public class MainActivity extends Activity {
     private boolean lightTheme = false;
     private boolean nativeFullscreen = false;
     private boolean volumeKeyNav = false; // 漫画 / 小说阅读器打开且启用时接管音量键
+    private final Object saveLock = new Object();
+    private final Map<String, SaveSession> saveSessions = new HashMap<>(); // 分块保存会话（整本 TXT 等大文件）
+    // 已完成文件的 path -> MediaStore Uri（供分卷重命名），只保留最近 32 条
+    private final Map<String, Uri> finishedSaveUris = new LinkedHashMap<String, Uri>(16, 0.75f, true) {
+        @Override
+        protected boolean removeEldestEntry(Map.Entry<String, Uri> eldest) {
+            return size() > 32;
+        }
+    };
 
     /* ------------------------- 代理缓存（磁盘 LRU + 内存 LRU） ------------------------- */
     private static final long CACHE_TTL_IMAGE = 7L * 24 * 3600 * 1000; // 图片 7 天
@@ -94,6 +105,22 @@ public class MainActivity extends Activity {
             this.charset = charset == null ? "" : charset;
             this.data = data;
             this.expires = expires;
+        }
+    }
+
+    /** 分块保存会话：一次 open，多次 write，最后 finish 或 abort */
+    private static final class SaveSession {
+        final OutputStream out;
+        final Uri uri;
+        final File file;
+        final String path;
+        boolean closed;
+
+        SaveSession(OutputStream out, Uri uri, File file, String path) {
+            this.out = out;
+            this.uri = uri;
+            this.file = file;
+            this.path = path;
         }
     }
 
@@ -278,6 +305,7 @@ public class MainActivity extends Activity {
 
     @Override
     protected void onDestroy() {
+        closeAllSaveSessions();
         if (webView != null) {
             webView.onPause();
             webView.destroy();
@@ -839,7 +867,7 @@ public class MainActivity extends Activity {
             }
             out.put("ok", true);
             out.put("path", location);
-        } catch (Exception e) {
+        } catch (Throwable e) {
             try {
                 // 回退：应用专属外部目录（无需存储权限）
                 String safe = name == null ? "file.bin" : name.replaceAll("[\\\\/:*?\"<>|\\u0000-\\u001f]", "_");
@@ -855,15 +883,252 @@ public class MainActivity extends Activity {
                 out.put("ok", true);
                 out.put("path", f.getAbsolutePath());
                 out.put("fallback", true);
-            } catch (Exception e2) {
+            } catch (Throwable e2) {
                 try {
                     out.put("ok", false);
                     out.put("error", String.valueOf(e2));
-                } catch (Exception ignored) {
+                } catch (Throwable ignored) {
                 }
             }
         }
         return out.toString();
+    }
+
+    private static String safeSaveName(String name) {
+        String safe = name == null ? "file.bin" : name.replaceAll("[\\\\/:*?\"<>|\\u0000-\\u001f]", "_");
+        if (safe.isEmpty()) safe = "file.bin";
+        return safe;
+    }
+
+    private static String saveErrText(Throwable t) {
+        String msg = t == null ? "" : String.valueOf(t.getMessage());
+        if (msg.isEmpty() && t != null) msg = t.getClass().getSimpleName();
+        return msg;
+    }
+
+    /**
+     * 分块保存会话开始：优先写入公共下载目录，失败回退应用专属目录。
+     * 返回 {"ok":true,"session":"..."}；所有异常都转成 JSON，绝不把 Java 异常抛回 WebView。
+     */
+    private String saveStart(String name, String mime) {
+        JSONObject out = new JSONObject();
+        try {
+            String safe = safeSaveName(name);
+            String type = (mime == null || mime.isEmpty()) ? "application/octet-stream" : mime;
+            OutputStream os = null;
+            Uri item = null;
+            File file = null;
+            String location = "";
+            if (Build.VERSION.SDK_INT >= 29) {
+                try {
+                    ContentValues cv = new ContentValues();
+                    cv.put(MediaStore.Downloads.DISPLAY_NAME, safe);
+                    cv.put(MediaStore.Downloads.MIME_TYPE, type);
+                    cv.put(MediaStore.Downloads.RELATIVE_PATH, Environment.DIRECTORY_DOWNLOADS + "/南宫漫画");
+                    cv.put(MediaStore.Downloads.IS_PENDING, 1);
+                    item = getContentResolver().insert(MediaStore.Downloads.EXTERNAL_CONTENT_URI, cv);
+                    if (item == null) throw new Exception("无法创建下载条目");
+                    os = getContentResolver().openOutputStream(item);
+                    if (os == null) throw new Exception("无法打开下载文件");
+                    location = Environment.DIRECTORY_DOWNLOADS + "/南宫漫画/" + safe;
+                } catch (Throwable t) {
+                    if (os != null) { try { os.close(); } catch (Throwable ignored) {} os = null; }
+                    if (item != null) {
+                        try { getContentResolver().delete(item, null, null); } catch (Throwable ignored) {}
+                        item = null;
+                    }
+                    location = "";
+                }
+            } else {
+                try {
+                    File dir = new File(Environment.getExternalStoragePublicDirectory(
+                            Environment.DIRECTORY_DOWNLOADS), "南宫漫画");
+                    if (!dir.exists()) dir.mkdirs();
+                    File f = new File(dir, safe);
+                    os = new FileOutputStream(f);
+                    file = f;
+                    location = f.getAbsolutePath();
+                } catch (Throwable t) {
+                    os = null;
+                    file = null;
+                    location = "";
+                }
+            }
+            boolean fallback = false;
+            if (os == null) {
+                File dir = getExternalFilesDir(Environment.DIRECTORY_DOWNLOADS);
+                if (dir == null) dir = getFilesDir();
+                if (!dir.exists()) dir.mkdirs();
+                File f = new File(dir, safe);
+                os = new FileOutputStream(f);
+                file = f;
+                location = f.getAbsolutePath();
+                fallback = true;
+            }
+            String sid = UUID.randomUUID().toString();
+            synchronized (saveLock) {
+                saveSessions.put(sid, new SaveSession(os, item, file, location));
+            }
+            out.put("ok", true);
+            out.put("session", sid);
+            out.put("path", location);
+            if (fallback) out.put("fallback", true);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", "创建文件失败：" + saveErrText(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    /** 追加一块 base64 数据到指定会话 */
+    private String saveChunk(String sid, String base64) {
+        JSONObject out = new JSONObject();
+        try {
+            SaveSession s;
+            synchronized (saveLock) { s = saveSessions.get(sid); }
+            if (s == null) throw new Exception("保存会话不存在或已结束");
+            byte[] data = Base64.decode(base64 == null ? "" : base64, Base64.DEFAULT);
+            synchronized (saveLock) {
+                if (s.closed) throw new Exception("保存会话已结束");
+                s.out.write(data);
+            }
+            out.put("ok", true);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", "写入文件失败：" + saveErrText(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    /** 结束保存会话并完成落盘（MediaStore 条目去掉 IS_PENDING） */
+    private String saveFinish(String sid) {
+        JSONObject out = new JSONObject();
+        SaveSession s;
+        synchronized (saveLock) { s = saveSessions.remove(sid); }
+        if (s == null) {
+            try {
+                out.put("ok", false);
+                out.put("error", "保存会话不存在或已结束");
+            } catch (Throwable ignored) {
+            }
+            return out.toString();
+        }
+        try {
+            synchronized (saveLock) { s.closed = true; }
+            s.out.flush();
+            s.out.close();
+            if (s.uri != null) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.IS_PENDING, 0);
+                getContentResolver().update(s.uri, cv, null, null);
+                synchronized (saveLock) { finishedSaveUris.put(s.path, s.uri); }
+            }
+            out.put("ok", true);
+            out.put("path", s.path);
+        } catch (Throwable t) {
+            try { s.out.close(); } catch (Throwable ignored) {}
+            cleanupSaveSession(s);
+            try {
+                out.put("ok", false);
+                out.put("error", "保存文件失败：" + saveErrText(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    /** 放弃保存会话并清理半成品 */
+    private String saveAbort(String sid) {
+        SaveSession s;
+        synchronized (saveLock) {
+            s = saveSessions.remove(sid);
+            if (s != null) s.closed = true;
+        }
+        if (s != null) {
+            try { s.out.close(); } catch (Throwable ignored) {}
+            cleanupSaveSession(s);
+        }
+        return "{\"ok\":true}";
+    }
+
+    /**
+     * 给已保存的文件改名（小说分卷时把首卷 书名.txt 改成 书名_01.txt）。
+     * path 用 saveFinish 返回的 path；MediaStore 文件走 Uri 更新，旧系统走 File.renameTo。
+     */
+    private String saveRename(String oldPath, String newName) {
+        JSONObject out = new JSONObject();
+        try {
+            String safe = safeSaveName(newName);
+            if (oldPath == null || oldPath.isEmpty()) throw new Exception("缺少原文件路径");
+            Uri uri = null;
+            synchronized (saveLock) { uri = finishedSaveUris.get(oldPath); }
+            if (uri != null) {
+                ContentValues cv = new ContentValues();
+                cv.put(MediaStore.Downloads.DISPLAY_NAME, safe);
+                int rows = getContentResolver().update(uri, cv, null, null);
+                if (rows <= 0) throw new Exception("更新下载条目失败");
+                int slash = oldPath.lastIndexOf('/');
+                String newPath = (slash >= 0 ? oldPath.substring(0, slash + 1) : "") + safe;
+                synchronized (saveLock) {
+                    finishedSaveUris.remove(oldPath);
+                    finishedSaveUris.put(newPath, uri);
+                }
+                out.put("ok", true);
+                out.put("path", newPath);
+                out.put("name", safe);
+            } else {
+                File src = new File(oldPath);
+                if (!src.exists()) throw new Exception("文件不存在");
+                File dst = new File(src.getParentFile(), safe);
+                if (src.equals(dst)) {
+                    out.put("ok", true);
+                    out.put("path", oldPath);
+                    out.put("name", safe);
+                    return out.toString();
+                }
+                if (dst.exists()) throw new Exception("同名文件已存在");
+                if (!src.renameTo(dst)) throw new Exception("重命名文件失败");
+                out.put("ok", true);
+                out.put("path", dst.getAbsolutePath());
+                out.put("name", safe);
+            }
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", "重命名失败：" + saveErrText(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString();
+    }
+
+    private void cleanupSaveSession(SaveSession s) {
+        if (s == null) return;
+        if (s.uri != null) {
+            try { getContentResolver().delete(s.uri, null, null); } catch (Throwable ignored) {}
+        }
+        if (s.file != null) {
+            try { if (s.file.exists()) s.file.delete(); } catch (Throwable ignored) {}
+        }
+    }
+
+    private void closeAllSaveSessions() {
+        ArrayList<SaveSession> list;
+        synchronized (saveLock) {
+            list = new ArrayList<>(saveSessions.values());
+            saveSessions.clear();
+            for (SaveSession s : list) s.closed = true;
+        }
+        for (SaveSession s : list) {
+            try { s.out.close(); } catch (Throwable ignored) {}
+            cleanupSaveSession(s);
+        }
     }
 
     private class Bridge {
@@ -905,6 +1170,31 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String saveFile(String name, String base64, String mime) {
             return MainActivity.this.saveFile(name, base64, mime);
+        }
+
+        @JavascriptInterface
+        public String saveStart(String name, String mime) {
+            return MainActivity.this.saveStart(name, mime);
+        }
+
+        @JavascriptInterface
+        public String saveChunk(String session, String base64) {
+            return MainActivity.this.saveChunk(session, base64);
+        }
+
+        @JavascriptInterface
+        public String saveFinish(String session) {
+            return MainActivity.this.saveFinish(session);
+        }
+
+        @JavascriptInterface
+        public String saveAbort(String session) {
+            return MainActivity.this.saveAbort(session);
+        }
+
+        @JavascriptInterface
+        public String saveRename(String path, String newName) {
+            return MainActivity.this.saveRename(path, newName);
         }
 
         /** 黑白主题切换时同步状态栏 / 导航栏 / WebView 底色。mode: dark | light */
