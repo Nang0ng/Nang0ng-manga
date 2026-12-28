@@ -172,7 +172,37 @@ await check('首页来源条只列非成人来源', async () => {
 await click('[data-act="tab"][data-tab="me"]');
 await sleep(400);
 await check('我的页显示本地用户档案', async () => (await text()).includes('本地用户档案'));
-
+await check('我的页有源商店/漫画源与插件/动漫源测速入口', async () => (await ev("!!document.querySelector('[data-act=\"nav\"][data-view=\"store\"]') && !!document.querySelector('[data-act=\"nav\"][data-view=\"sources\"]') && !!document.querySelector('[data-act=\"nav\"][data-view=\"anime-health\"]')")) === true);
+await check('我的页有关于作者的初衷/赞助名单/联系作者入口', async () => (await ev("!!document.querySelector('[data-act=\"nav\"][data-view=\"author-words\"]') && !!document.querySelector('[data-act=\"nav\"][data-view=\"sponsors\"]') && !!document.querySelector('[data-act=\"nav\"][data-view=\"contact\"]')")) === true);
+await click('[data-act="nav"][data-view="author-words"]');
+await sleep(300);
+await check('关于作者的初衷页显示完整声明', async () => {
+  const t = await text();
+  return t.indexOf('关于作者的初衷') >= 0
+    && t.indexOf('本软件由作者个人独立开发并长期维护') >= 0
+    && t.indexOf('为所有人服务，是它唯一的出发点') >= 0
+    && t.indexOf('做这款软件的缘由其实很朴素') >= 0
+    && t.indexOf('旧版本如有问题会持续修复与更新') >= 0
+    && t.indexOf('请勿以任何形式倒卖、贩卖、出租') >= 0;
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="sponsors"]');
+await sleep(300);
+await check('赞助名单默认展示阿轩与头像', async () => (await ev("(function(){var r=[].slice.call(document.querySelectorAll('.rows .row')); return r.length===1 && r[0].textContent.indexOf('阿轩')>=0 && !!r[0].querySelector('.sponsor-avatar img');})()")) === true);
+await check('赞助名单为软件内置只读（无增删入口）', async () => (await ev("!document.querySelector('[data-act=\"sponsor-add\"],[data-act=\"sponsor-del\"],[data-act=\"sponsor-clear\"]')")) === true);
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="contact"]');
+await sleep(250);
+await check('联系作者页显示 QQ 与邮箱', async () => {
+  const t = await text();
+  return t.indexOf('2239235146') >= 0 && t.indexOf('2239235146@qq.com') >= 0;
+});
+await click('[data-act="copy-author"][data-kind="qq"]');
+await sleep(200);
+await click('[data-act="back"]');
+await sleep(250);
 await click('[data-act="nav"][data-view="store"]');
 await sleep(700);
 await check('源商店列出内置来源', async () => (await ev("!!document.querySelector('[data-act=\"store-install\"][data-id=\"demo.offline\"]')")) === true);
@@ -332,6 +362,58 @@ await check('阅读器底部操作栏贴底（下一话按钮不浮在屏幕中�
       && vr.bottom <= window.innerHeight + 1;
   })()`);
 });
+await check('漫画阅读器有目录按钮，打开后列出全部章节并高亮当前话', async () => {
+  const hasBtn = await ev("!!document.querySelector('#reader-layer [data-r=\"toc\"]')");
+  if (!hasBtn) return false;
+  await click('#reader-layer [data-r="toc"]');
+  await sleep(200);
+  return await ev(`(function(){
+    var t = document.querySelector('#reader-layer [data-role="toc-panel"]');
+    if (!t || t.hidden) return false;
+    var items = t.querySelectorAll('.toc-item');
+    var on = t.querySelector('.toc-item.on');
+    var count = (t.querySelector('[data-role="toc-count"]') || {}).textContent || '';
+    return items.length === 3 && !!on && on.getAttribute('data-idx') === '0' && count.indexOf('3') >= 0;
+  })()`);
+});
+await check('目录里点别的章节直接跳转，不用回详情页', async () => {
+  await ev("document.querySelector('#reader-layer .toc-item[data-idx=\"1\"]').click()");
+  await sleep(800);
+  return await ev(`(function(){
+    var title = (document.querySelector('#reader-layer [data-role="title"]') || {}).textContent;
+    var t = document.querySelector('#reader-layer [data-role="toc-panel"]');
+    return title === '第 2 话' && !!t && t.hidden && document.querySelectorAll('#reader-layer .r-page').length === 4;
+  })()`);
+});
+await check('目录里点当前章只关闭目录，不重复加载', async () => {
+  await click('#reader-layer [data-r="toc"]');
+  await sleep(200);
+  const ok = await ev(`(function(){
+    var t = document.querySelector('#reader-layer [data-role="toc-panel"]');
+    if (!t || t.hidden) return false;
+    var on = t.querySelector('.toc-item.on');
+    if (!on || on.getAttribute('data-idx') !== '1') return false;
+    on.click();
+    return t.hidden;
+  })()`);
+  const title = await ev("(document.querySelector('#reader-layer [data-role=\"title\"]') || {}).textContent");
+  return ok && title === '第 2 话';
+});
+await check('阅读器里按 Esc 先关目录（不直接退出阅读器）', async () => {
+  await click('#reader-layer [data-r="toc"]');
+  await sleep(150);
+  return await ev(`(function(){
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }));
+    var layer = document.getElementById('reader-layer');
+    var t = layer ? layer.querySelector('[data-role="toc-panel"]') : null;
+    return !!layer && !!t && t.hidden;
+  })()`);
+});
+// 从目录切回第 1 话，让后续依赖「第 1 话」的用例保持原状态
+await click('#reader-layer [data-r="toc"]');
+await sleep(150);
+await ev("document.querySelector('#reader-layer .toc-item[data-idx=\"0\"]').click()");
+await sleep(800);
 await click('#reader-layer [data-r="close"]');
 await sleep(300);
 await check('关闭漫画阅读器后释放音量键接管', async () => (await ev('window.__volNav === false')) === true);
@@ -400,6 +482,8 @@ await sleep(300);
 await click('[data-act="nav"][data-view="settings"]');
 await sleep(400);
 await check('设置页渲染成人内容总开关', async () => (await text()).includes('成人内容总开关'));
+await check('设置页不再放源商店/漫画源与插件/动漫源测速入口', async () => (await ev("!document.querySelector('[data-act=\"nav\"][data-view=\"store\"],[data-act=\"nav\"][data-view=\"sources\"],[data-act=\"nav\"][data-view=\"anime-health\"]')")) === true);
+await check('设置页不再放关于作者的初衷/赞助名单/联系作者入口', async () => (await ev("!document.querySelector('[data-act=\"nav\"][data-view=\"author-words\"],[data-act=\"nav\"][data-view=\"sponsors\"],[data-act=\"nav\"][data-view=\"contact\"]')")) === true);
 await check('设置页渲染音量键控制选项（含漫画/小说单独开关）', async () => {
   const t = await text();
   return t.includes('音量键控制') && t.includes('漫画启用音量键') && t.includes('小说启用音量键')
@@ -840,6 +924,23 @@ await check('小说左右单页：方向键 / 滚轮 / 音量键 / 底栏按钮�
     return { a, b, c, d, e, f: n.pageIndex };
   })()`);
   return r.a === 1 && r.b === 0 && r.c === 1 && r.d === 2 && r.e === 3 && r.f === 2;
+});
+await check('小说阅读器有目录按钮，打开后列出章节并可切章', async () => {
+  const r = await ev(`(async function(){
+    const n = window.__novel;
+    document.querySelector('#novel-layer [data-r="toc"]').click();
+    const t = document.querySelector('#novel-layer [data-role="toc-panel"]');
+    const open = !!t && !t.hidden;
+    const items = t ? t.querySelectorAll('.toc-item') : [];
+    const on = t ? t.querySelector('.toc-item.on') : null;
+    const onIdx = on ? on.getAttribute('data-idx') : null;
+    if (items[1]) items[1].click();
+    await new Promise((res) => setTimeout(res, 500));
+    const title = (document.querySelector('#novel-layer [data-role="htitle"]') || {}).textContent;
+    return { open, n: items.length, onIdx, title, hidden: t ? t.hidden : null,
+      count: (t && t.querySelector('[data-role="toc-count"]') || {}).textContent || '' };
+  })()`);
+  return r.open && r.n === 2 && r.onIdx === '0' && r.title === '第二章 测试' && r.hidden === true && r.count.indexOf('2') >= 0;
 });
 await check('小说左右单页：工具栏可切回滚屏并保持模式设置', async () => {
   const r = await ev(`(function(){

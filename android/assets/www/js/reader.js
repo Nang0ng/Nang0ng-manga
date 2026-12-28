@@ -6,6 +6,23 @@ import { decodeJmBlob } from './imgdecode.js';
 /*                               漫画阅读器                                     */
 /* ========================================================================== */
 
+/** 目录抽屉里的章节按钮（漫画「话」/ 小说「章」共用） */
+function tocItemsHtml(chapters, unit, currentIndex) {
+  return (chapters || []).map((c, i) => {
+    const title = (c && (c.title || c.name)) || ('第 ' + (i + 1) + ' ' + unit);
+    return '<button class="toc-item' + (i === currentIndex ? ' on' : '') + '" data-r="toc-item" data-idx="' + i + '">'
+      + escapeHtml(String(title)) + '</button>';
+  }).join('');
+}
+
+/** 把当前章滚到目录抽屉的可视中间；列表是独立滚动容器，不动外层页面 */
+function scrollTocToActive(listEl) {
+  if (!listEl) return;
+  const cur = listEl.querySelector('.toc-item.on');
+  if (!cur) return;
+  listEl.scrollTop = Math.max(0, cur.offsetTop - (listEl.clientHeight - cur.offsetHeight) / 2);
+}
+
 export class MangaReader {
   constructor(opts) {
     this.loadChapter = opts.loadChapter;
@@ -88,6 +105,7 @@ export class MangaReader {
         <div class="r-top">
           <button class="r-btn" data-r="close" aria-label="返回">‹</button>
           <div class="r-title grow ellipsis" data-role="title"></div>
+          <button class="r-btn" data-r="toc" data-role="toc">目录</button>
           <button class="r-btn" data-r="mark" data-role="mark">书签</button>
           <button class="r-btn" data-r="mode" data-role="mode"></button>
         </div>
@@ -102,6 +120,17 @@ export class MangaReader {
           <input type="range" min="40" max="140" value="${Math.round(this.brightness * 100)}" data-r="bright">
         </div>
       </div>
+      <div class="reader-toc" data-role="toc-panel" hidden>
+        <div class="toc-mask" data-r="toc-close"></div>
+        <div class="toc-sheet" role="dialog" aria-label="目录">
+          <div class="toc-head">
+            <span class="toc-title">目录</span>
+            <span class="toc-count" data-role="toc-count"></span>
+            <button class="r-btn" data-r="toc-close">关闭</button>
+          </div>
+          <div class="toc-list" data-role="toc-list"></div>
+        </div>
+      </div>
     `;
     this.layer = layer;
     this.pagesEl = layer.querySelector('[data-role="pages"]');
@@ -110,6 +139,9 @@ export class MangaReader {
     this.pageNoEl = layer.querySelector('[data-role="pageno"]');
     this.hudEl = layer.querySelector('[data-role="hud"]');
     this.markEl = layer.querySelector('[data-role="mark"]');
+    this.tocEl = layer.querySelector('[data-role="toc-panel"]');
+    this.tocListEl = layer.querySelector('[data-role="toc-list"]');
+    this.tocCountEl = layer.querySelector('[data-role="toc-count"]');
 
     this.bindEvents();
     this.refreshChrome();
@@ -123,6 +155,13 @@ export class MangaReader {
       if (!btn) return;
       const act = btn.getAttribute('data-r');
       if (act === 'close') this.close();
+      else if (act === 'toc') this.toggleToc();
+      else if (act === 'toc-close') this.closeToc();
+      else if (act === 'toc-item') {
+        const idx = Number(btn.getAttribute('data-idx'));
+        this.closeToc();
+        if (Number.isFinite(idx) && idx >= 0 && idx < this.chapters.length && idx !== this.index) this.goChapter(idx);
+      }
       else if (act === 'mode') this.toggleMode();
       else if (act === 'prev-ch') this.goChapter(this.index - 1);
       else if (act === 'next-ch') this.goChapter(this.index + 1);
@@ -178,13 +217,49 @@ export class MangaReader {
 
     this._onKey = (e) => {
       if (!this.isOpen) return;
-      if (e.key === 'Escape') this.close();
-      else if (e.key === 'AudioVolumeUp') { e.preventDefault(); this.volumeNav('up'); }
+      if (e.key === 'Escape') { if (this.isTocOpen()) this.closeToc(); else this.close(); return; }
+      if (this.isTocOpen()) return;
+      if (e.key === 'AudioVolumeUp') { e.preventDefault(); this.volumeNav('up'); }
       else if (e.key === 'AudioVolumeDown') { e.preventDefault(); this.volumeNav('down'); }
       else if (e.key === 'ArrowRight' || e.key === 'PageDown') this.turn(1);
       else if (e.key === 'ArrowLeft' || e.key === 'PageUp') this.turn(-1);
     };
     window.addEventListener('keydown', this._onKey);
+  }
+
+  isTocOpen() {
+    return !!(this.tocEl && !this.tocEl.hidden);
+  }
+
+  openToc() {
+    if (!this.tocEl) return;
+    this.renderToc();
+    this.tocEl.hidden = false;
+    requestAnimationFrame(() => scrollTocToActive(this.tocListEl));
+  }
+
+  closeToc() {
+    if (this.tocEl) this.tocEl.hidden = true;
+  }
+
+  toggleToc() {
+    if (!this.tocEl) return;
+    if (this.isTocOpen()) this.closeToc(); else this.openToc();
+  }
+
+  /** 打开目录时按当前章节重建列表（章节数/顺序以打开时的 this.chapters 为准） */
+  renderToc() {
+    if (!this.tocListEl) return;
+    if (this.tocCountEl) this.tocCountEl.textContent = '共 ' + this.chapters.length + ' 话';
+    this.tocListEl.innerHTML = tocItemsHtml(this.chapters, '话', this.index);
+  }
+
+  /** 当前章变化时只切高亮，不重建列表 */
+  syncTocActive() {
+    if (!this.tocListEl || this.tocListEl.children.length !== this.chapters.length) return;
+    Array.prototype.forEach.call(this.tocListEl.children, (el, i) => {
+      el.classList.toggle('on', i === this.index);
+    });
   }
 
   async goChapter(i, { page } = {}) {
@@ -340,6 +415,7 @@ export class MangaReader {
   /** 音量键：按设置决定「上下滚动」还是「左右翻页」；单页模式只能是翻页 */
   volumeNav(dir) {
     if (!this.isOpen || !this.pagesEl) return;
+    if (this.isTocOpen()) return;
     const delta = dir === 'up' ? -1 : 1;
     const s = this.getSettings() || {};
     const pref = s.volumeKeyMode;
@@ -434,6 +510,7 @@ export class MangaReader {
       this.markEl.textContent = marked ? '已书签' : '书签';
       this.markEl.classList.toggle('active', !!marked);
     }
+    this.syncTocActive();
   }
 
   reportProgress() {
@@ -568,6 +645,7 @@ export class NovelReader {
         <div class="r-top">
           <button class="r-btn" data-r="close">‹</button>
           <div class="r-title grow ellipsis" data-role="htitle"></div>
+          <button class="r-btn" data-r="toc" data-role="toc">目录</button>
           <button class="r-btn" data-r="mark" data-role="mark">书签</button>
           <button class="r-btn" data-r="theme">底色</button>
           <button class="r-btn" data-r="mode" data-role="mode">滚屏</button>
@@ -582,6 +660,17 @@ export class NovelReader {
           <button class="r-btn" data-r="font+">A+</button>
         </div>
       </div>
+      <div class="reader-toc" data-role="toc-panel" hidden>
+        <div class="toc-mask" data-r="toc-close"></div>
+        <div class="toc-sheet" role="dialog" aria-label="目录">
+          <div class="toc-head">
+            <span class="toc-title">目录</span>
+            <span class="toc-count" data-role="toc-count"></span>
+            <button class="r-btn" data-r="toc-close">关闭</button>
+          </div>
+          <div class="toc-list" data-role="toc-list"></div>
+        </div>
+      </div>
     `;
     this.layer = layer;
     this.bodyEl = layer.querySelector('[data-role="body"]');
@@ -593,12 +682,22 @@ export class NovelReader {
     this.hudEl = layer.querySelector('[data-role="hud"]');
     this.markEl = layer.querySelector('[data-role="mark"]');
     this.pageNoEl = layer.querySelector('[data-role="pageno"]');
+    this.tocEl = layer.querySelector('[data-role="toc-panel"]');
+    this.tocListEl = layer.querySelector('[data-role="toc-list"]');
+    this.tocCountEl = layer.querySelector('[data-role="toc-count"]');
 
     layer.addEventListener('click', (e) => {
       const btn = e.target.closest('[data-r]');
       if (!btn) return;
       const act = btn.getAttribute('data-r');
       if (act === 'close') this.close();
+      else if (act === 'toc') this.toggleToc();
+      else if (act === 'toc-close') this.closeToc();
+      else if (act === 'toc-item') {
+        const idx = Number(btn.getAttribute('data-idx'));
+        this.closeToc();
+        if (Number.isFinite(idx) && idx >= 0 && idx < this.chapters.length && idx !== this.index) this.goChapter(idx);
+      }
       else if (act === 'mode') this.toggleMode();
       else if (act === 'prev-ch') this.goChapter(this.index - 1);
       else if (act === 'next-ch') this.goChapter(this.index + 1);
@@ -674,7 +773,8 @@ export class NovelReader {
       if (!this.isOpen) return;
       const tag = (e.target && e.target.tagName) || '';
       if (tag === 'INPUT' || tag === 'TEXTAREA') return;
-      if (e.key === 'Escape') { this.close(); return; }
+      if (e.key === 'Escape') { if (this.isTocOpen()) this.closeToc(); else this.close(); return; }
+      if (this.isTocOpen()) return;
       if (e.key === 'AudioVolumeUp') { e.preventDefault(); this.volumeNav('up'); return; }
       if (e.key === 'AudioVolumeDown') { e.preventDefault(); this.volumeNav('down'); return; }
       if (this.mode !== 'page') return;
@@ -708,6 +808,39 @@ export class NovelReader {
 
   toggleHud() {
     if (this.hudEl) this.hudEl.classList.toggle('hidden');
+  }
+
+  isTocOpen() {
+    return !!(this.tocEl && !this.tocEl.hidden);
+  }
+
+  openToc() {
+    if (!this.tocEl) return;
+    this.renderToc();
+    this.tocEl.hidden = false;
+    requestAnimationFrame(() => scrollTocToActive(this.tocListEl));
+  }
+
+  closeToc() {
+    if (this.tocEl) this.tocEl.hidden = true;
+  }
+
+  toggleToc() {
+    if (!this.tocEl) return;
+    if (this.isTocOpen()) this.closeToc(); else this.openToc();
+  }
+
+  renderToc() {
+    if (!this.tocListEl) return;
+    if (this.tocCountEl) this.tocCountEl.textContent = '共 ' + this.chapters.length + ' 章';
+    this.tocListEl.innerHTML = tocItemsHtml(this.chapters, '章', this.index);
+  }
+
+  syncTocActive() {
+    if (!this.tocListEl || this.tocListEl.children.length !== this.chapters.length) return;
+    Array.prototype.forEach.call(this.tocListEl.children, (el, i) => {
+      el.classList.toggle('on', i === this.index);
+    });
   }
 
   /** 当前阅读位置比例 0~1（滚动模式按滚动条，单页模式按页序） */
@@ -810,6 +943,7 @@ export class NovelReader {
   /** 音量键：滚动模式上下滚动一屏（按设置可整屏翻页）；左右单页模式固定翻页，章首/章尾自动换章 */
   volumeNav(dir) {
     if (!this.isOpen || !this.bodyEl) return;
+    if (this.isTocOpen()) return;
     const delta = dir === 'up' ? -1 : 1;
     const s = this.getSettings() || {};
     const pref = s.volumeKeyMode;
@@ -941,6 +1075,7 @@ export class NovelReader {
       this.markEl.textContent = marked ? '已书签' : '书签';
       this.markEl.classList.toggle('active', !!marked);
     }
+    this.syncTocActive();
   }
 
   reportProgress() {

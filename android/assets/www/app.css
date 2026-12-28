@@ -250,6 +250,7 @@ body.reader-open { overflow: hidden; }
 .profile { display: flex; align-items: center; gap: 14px; background: linear-gradient(135deg, var(--profile-a), var(--profile-b)); border: 1px solid var(--line); border-radius: var(--radius); padding: 16px; }
 .avatar { width: 52px; height: 52px; border-radius: 50%; background: var(--bg2); overflow: hidden; display: flex; align-items: center; justify-content: center; font-size: 24px; font-weight: 800; color: var(--text); flex: 0 0 auto; }
 .avatar img { width: 100%; height: 100%; object-fit: cover; display: block; }
+.avatar.sponsor-avatar { width: 44px; height: 44px; font-size: 18px; }
 .profile-info { min-width: 0; }
 .profile-name { font-size: 16px; font-weight: 700; }
 .profile-sub { font-size: 12px; color: var(--muted); margin-top: 3px; }
@@ -258,8 +259,11 @@ body.reader-open { overflow: hidden; }
 .mi-main { display: flex; flex-direction: column; gap: 2px; min-width: 0; }
 .mi-main b { font-size: 15px; }
 .mi-main small { font-size: 12px; color: var(--muted); }
-.mi-arrow { color: var(--muted); font-size: 20px; }
+.mi-arrow { color: var(--muted); font-size: 20px; flex: 0 0 auto; }
 .about-line { text-align: center; color: var(--muted); font-size: 12px; padding: 12px 14px; }
+.author-note { font-size: 13.5px; line-height: 1.85; color: var(--text-2); }
+.author-note p { margin: 0 0 12px; }
+.author-note p:last-child { margin-bottom: 0; }
 
 /* 详情 */
 .detail-hero { display: flex; gap: 14px; padding: 6px 14px 10px; }
@@ -395,6 +399,23 @@ body.reader-open { overflow: hidden; }
 .r-btn { background: rgba(255, 255, 255, .14); color: #fff; border: 1px solid rgba(255, 255, 255, .12); border-radius: 9px; padding: 7px 11px; font-size: 13px; }
 .r-btn.active { background: rgba(var(--accent-rgb), .72); border-color: transparent; color: var(--on-accent); }
 .r-btn:disabled { opacity: .4; }
+
+/* 目录抽屉（漫画 / 小说阅读器共用）：从底部弹出，只在阅读器内滚动 */
+.reader-toc { position: absolute; inset: 0; z-index: 65; display: flex; flex-direction: column; justify-content: flex-end; }
+.reader-toc[hidden] { display: none; }
+.reader-toc .toc-mask { position: absolute; inset: 0; background: rgba(0, 0, 0, .55); }
+.reader-toc .toc-sheet { position: relative; background: #16161d; color: #ececf2; border-radius: 16px 16px 0 0; padding: 10px 12px calc(10px + env(safe-area-inset-bottom, 0px)); max-height: 72vh; display: flex; flex-direction: column; box-shadow: 0 -12px 36px rgba(0, 0, 0, .45); animation: sheetup .18s ease-out; }
+.reader-toc .toc-head { display: flex; align-items: center; gap: 8px; padding: 2px 2px 10px; flex: 0 0 auto; }
+.reader-toc .toc-title { font-size: 15px; font-weight: 600; }
+.reader-toc .toc-count { flex: 1; min-width: 0; font-size: 12px; color: #9a9ab0; }
+.reader-toc .toc-list { position: relative; flex: 1; min-height: 0; overflow-y: auto; -webkit-overflow-scrolling: touch; display: flex; flex-direction: column; gap: 6px; padding: 2px 2px 4px; }
+.reader-toc .toc-item { display: block; width: 100%; text-align: left; background: rgba(255, 255, 255, .06); border: 1px solid rgba(255, 255, 255, .08); color: #d6d6e0; border-radius: 10px; padding: 10px 12px; font-size: 13.5px; line-height: 1.45; word-break: break-word; }
+.reader-toc .toc-item.on { border-color: var(--accent); background: rgba(var(--accent-rgb), .2); color: #fff; }
+.novel-reader.theme-light .reader-toc .toc-sheet { background: #fbf8f1; color: #26221c; }
+.novel-reader.theme-light .reader-toc .toc-title { color: #26221c; }
+.novel-reader.theme-light .reader-toc .toc-count { color: #7c786e; }
+.novel-reader.theme-light .reader-toc .toc-item { background: rgba(0, 0, 0, .05); border-color: rgba(0, 0, 0, .1); color: #3f3f4a; }
+.novel-reader.theme-light .reader-toc .toc-item.on { border-color: var(--accent); background: rgba(var(--accent-rgb), .14); color: #17171c; }
 
 /* ============================== 小说阅读器 ============================== */
 #novel-layer { position: fixed; inset: 0; z-index: 60; display: flex; flex-direction: column; }

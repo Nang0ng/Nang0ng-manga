@@ -4,8 +4,9 @@
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[南宫漫画-v1.1.7.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.7/Nang0ng-manga-v1.1.7.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.1.7.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.1.7.apk`）
+- 安装包：[南宫漫画-v1.1.8.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.8/Nang0ng-manga-v1.1.8.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.1.8.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.1.8.apk`）
 - 版本历史：
+  - **v1.1.8**：漫画 / 小说阅读器新增「目录」按钮与全部章节抽屉（当前章高亮并自动滚到视野中间，点一章直接跳转）；「我的」页恢复完整单列菜单 —— 下载管理 / 动漫源测速 / 源商店 / 漫画源与插件 / 设置 / 用户数据迁移 / 关于作者的初衷（作者声明）/ 赞助名单（软件内置只读，首位阿轩与头像）/ 联系作者（QQ / 邮箱，一键复制）；同步 iOS 共享前端
   - **v1.1.7**：小说详情页整本下载按钮改名为「下载整本txt」，整本导出始终写入同一个「书名.txt」——不再按 3MB / 250 章自动分卷；Android / iOS 统一走原生分块流式保存（32KB 原始字节一块，Android 走 saveStart / saveChunk / saveFinish 会话，iOS 桥补齐 saveStart / saveChunk / saveFinish / saveAbort），修复大 TXT 整本导出与单章保存时报 `Java exception was raised during method invocation` 的问题，保存失败时错误提示带上出错阶段（打开保存会话 / 写入第 N 块 / 结束保存），浏览器端改用 Blob 分片缓冲后一次性下载单个 TXT；整本 TXT 改为原样导出 —— 不再添加书名 / 作者 / 来源 / 章节数头部与额外标题、分隔符，不改写原文空白；拷贝漫画小说源新增 `bookText` 整本原文接口，按卷原样拼接原始 TXT（跳过 `start_lines=end_lines=0` 的插图条目，整卷正文不再重复，目录未覆盖的原书内容也完整保留）；同步 iOS 共享前端
   - **v1.1.6**：书架分类与整理 —— 书架顶部按「全部 / 漫画 / 动漫 / 小说」分开放并显示数量；书籍可置顶（取消置顶）；新建、重命名、删除自定义分组，并把书移动到分组 / 移出分组，分组可筛选并随 `.nguser` 档案导出导入；动漫离线下载 —— 详情页剧集可勾选 / 全选下载，HLS 流自动选择最高清晰度并抓取密钥、初始化分片与媒体分片（支持 AES-128 加密流），直链 MP4 直接保存，下载完成后在 App 内离线播放（hls.js + IndexedDB），可合并导出 `.ts` / `.mp4`，线路失败自动切换下一条；下载管理优化 —— 任务可取消 / 重试 / 打开 / 删除失败记录、清除失败记录，已完成任务可直接点开离线内容，任务完成后自动刷新离线列表；下载时显示预计所需空间与已下载大小（HLS 分片动态估算、直链 HEAD 探测、漫画按页估算），下载管理显示离线文件占用和剩余可用空间；同步 iOS 共享前端
   - **v1.1.5**：小说阅读器新增「左右单页」模式 —— 点击屏幕左右两侧翻页，支持左右横滑、方向键、滚轮、音量键与底栏翻页按钮，自动分页并显示页码（设置里可选默认阅读模式，阅读器工具栏也能随时切换）；成人内容过滤加强 —— 补齐「榨乳 / 扶她 / 口交 / 深喉 / 淫」等关键词，拷贝漫画搜索接口不带标签时的标题也能拦截；同步 iOS 共享前端
@@ -43,7 +44,7 @@
 | R18 专区 | **默认关闭**，需到「我的 → 设置 → 成人内容 → 显示 R18 专区」打开并确认已满 18 岁；之后专区出现 R18 标签，漫画与小说各自分区、各自分类；R18 内容不会出现在首页与普通分区 |
 | 搜索 | 可按「全部 / 漫画 / 动漫 / 小说」筛选搜索范围：全部为合并搜索所有已启用来源，切到某一类只搜该类来源；未开成人内容时自动过滤成人条目；自动保存搜索历史（最多 20 条，最近优先去重），支持点词重搜、单条删除与一键清空 |
 | 目录预览 | 详情页展示封面、作者、来源、标签、简介，目录可滚动，支持多选章节下载 |
-| 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说支持**上下滚动 / 左右单页**（点击屏幕两侧、左右横滑、方向键、滚轮、音量键与底栏按钮翻页，字号 / 深色浅色底 / 跟随外观） |
+| 阅读器 | 漫画默认**上下滚屏**，可切**单页横滑**；亮度调节；小说支持**上下滚动 / 左右单页**（点击屏幕两侧、左右横滑、方向键、滚轮、音量键与底栏按钮翻页，字号 / 深色浅色底 / 跟随外观）；漫画 / 小说阅读页右上角的「目录」按钮可随时打开全部章节抽屉，当前章高亮并自动滚到视野中间，点一章直接跳转，不用返回详情页 |
 | 下载 | 队列下载（漫画存图片、小说存正文、动漫存离线视频）到 App 内离线库；任务支持取消 / 重试 / 打开 / 清除记录 / 删除失败记录 / 一键清除失败记录；下载中显示预计所需空间与已下载大小，完成后显示占用空间，下载管理显示离线文件总占用与剩余可用空间；支持导出 CBZ（漫画）/ TXT（小说）/ TS 或 MP4（动漫）到手机下载目录；小说详情页可一键「下载整本txt」——自动排队下完所有章节，完成后按目录顺序把原书文本原样导出为单个 TXT（不额外加书名 / 作者头部与分隔符、不删原书标题；拷贝漫画小说源直接按卷拼接原始 TXT，跳过无正文行范围的插图条目），下载管理里可对已下载小说点「导出整本 TXT」随时重新导出 |
 | 书架 | 收藏 + 阅读进度，一键继续阅读；按「全部 / 漫画 / 动漫 / 小说」分类筛选并显示数量；书籍可置顶 / 取消置顶；自定义分组：新建、重命名、删除分组，把书移动到分组或移出分组，按分组筛选 |
 | 历史 | 最近 200 条阅读记录（按书去重），可单条删除 / 清空 |
@@ -98,13 +99,13 @@ $env:ANDROID_HOME = 'C:\AndroidSdk'
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/make-icons.ps1
 # 构建（Windows 自带 PowerShell 5.1 即可）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1
-# 产物：dist/南宫漫画-v1.1.7.apk
+# 产物：dist/南宫漫画-v1.1.8.apk
 # 共存预览版（不同包名，可与正式版同时安装）
 powershell -NoProfile -ExecutionPolicy Bypass -File scripts/build-apk.ps1 -Variant preview
-# 产物：dist/南宫漫画-v1.1.7-preview.apk
+# 产物：dist/南宫漫画-v1.1.8-preview.apk
 ```
 
-共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.1.7-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
+共存预览版说明：`-Variant preview` 产出包名 `com.nangong.manga.preview`、应用名「南宫漫画·预览」、版本名 `1.1.8-preview` 的 APK，暂存目录用 `C:\AndroidBuild\ngstage-preview`。包名不同，Android 视为两个应用：不会覆盖正式版，WebView 的 localStorage / IndexedDB / 缓存也各自独立（首次打开是全新书库，需要自己导入源或备份）。仅写入公共下载目录 `Download/南宫漫画` 的导出文件是两边共享的。
 
 构建脚本做了什么：
 

@@ -23,7 +23,24 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.7';
+const VERSION = '1.1.8';
+const AUTHOR_QQ = '2239235146';
+const AUTHOR_EMAIL = '2239235146@qq.com';
+// 关于作者的初衷：在「我的 → 关于作者的初衷」页与「关于」弹层展示。修改文字只需改下面的数组。
+const AUTHOR_WORDS = [
+  '本软件由作者个人独立开发并长期维护，全程不接任何形式的广告，不设付费内容、会员体系或任何盈利项目，软件本身及其全部功能永久免费向所有人开放。开发、测试与维护过程中产生的一切开销均由作者个人承担，作者不会、也从未以此谋求任何经济回报。做这款软件，只出于对漫画与阅读本身的热爱，希望每一个喜欢看漫画的人都能不用费劲地用上它——为所有人服务，是它唯一的出发点。',
+  '做这款软件的缘由其实很朴素：各大平台看东西太麻烦，版本经常更新、旧版动辄被和谐，还要忍受广告。为了方便自己、也为了方便大家，我把它们整合到了一处，于是有了这个软件。它会持续更新、持续打磨，而不是一次性作品。',
+  '欢迎各位随时反馈问题、提出建议，我会一条条收下并逐一整改。也欢迎分享给身边的朋友，帮忙宣传，让更多人用得上。旧版本如有问题会持续修复与更新，请以最新版本为准。',
+  '唯一需要共同遵守的底线是：请勿以任何形式倒卖、贩卖、出租或对软件进行二次牟利，也请勿将其包装后对外销售。',
+];
+const SPONSOR_MAX = 200;
+const SPONSOR_NAME_MAX = 40;
+
+// 赞助名单：软件内置、只读，应用内不提供增删入口。
+// 新增赞助者：在下面的数组里追加 { name: '昵称', avatar: 'img/文件名.jpg' }，头像文件放到 www/img/ 下；avatar 可省略，省略时显示名字首字。
+const BUILTIN_SPONSORS = [
+  { name: '阿轩', avatar: 'img/sponsor-axuan.jpg' },
+];
 
 const DEFAULT_SETTINGS = {
   readerMode: 'scroll',
@@ -68,6 +85,7 @@ function loadJSON(key, fallback) {
 
 let settings = { ...DEFAULT_SETTINGS, ...loadJSON(SETTINGS_KEY, {}) };
 if (!Array.isArray(settings.adultSourceIds)) settings.adultSourceIds = [];
+delete settings.sponsors;   // 赞助名单已改为软件内置，旧版本存下的本地名单不再生效
 let shelf = loadJSON(SHELF_KEY, {});        // key -> { book, addedAt, progress, pinnedAt, groupId }
 let shelfGroups = loadJSON(SHELF_GROUPS_KEY, []); // [{ id, name, createdAt }] 自定义书架分组
 let history = loadJSON(HISTORY_KEY, []);    // [{ key, book, chapterId, chapterTitle, chapterIndex, pageIndex, totalPages, ratio, updatedAt }]
@@ -106,6 +124,37 @@ function removeSearchHistory(q) {
   const word = String(q || '').trim();
   searchHistory = searchHistory.filter((x) => x !== word);
   saveSearchHistory();
+}
+
+/** 赞助者头像只接受站内图片、http(s) 或图片 dataURL，避免其它协议 */
+function normalizeSponsorAvatar(v) {
+  const s = typeof v === 'string' ? v.trim() : '';
+  if (!s) return '';
+  return /^(img\/|plugins\/|https?:\/\/|data:image\/)/i.test(s) ? s : '';
+}
+
+/** 赞助名单规范化：每条 { name, avatar }，去重、限长限量 */
+function normalizeSponsors(v) {
+  if (!Array.isArray(v)) return [];
+  const out = [];
+  const seen = new Set();
+  for (const it of v) {
+    const rawName = typeof it === 'string' ? it : (it && typeof it === 'object' ? String(it.name || '') : '');
+    const name = rawName.trim().slice(0, SPONSOR_NAME_MAX);
+    if (!name || seen.has(name)) continue;
+    seen.add(name);
+    const avatar = normalizeSponsorAvatar(it && typeof it === 'object' ? it.avatar : '');
+    out.push(avatar ? { name, avatar } : { name });
+    if (out.length >= SPONSOR_MAX) break;
+  }
+  return out;
+}
+
+// 赞助名单固定在软件里，只读；新增 / 修改由开发者在 BUILTIN_SPONSORS 里维护。
+const SPONSOR_LIST = Object.freeze(normalizeSponsors(BUILTIN_SPONSORS).map((sp) => Object.freeze(sp)));
+
+function sponsorList() {
+  return SPONSOR_LIST;
 }
 
 /* --------------------------- 外观主题（黑 / 白 / 自定义） --------------------------- */
@@ -2513,6 +2562,7 @@ function applyProfile(data) {
   if (data.settings && typeof data.settings === 'object') {
     settings = { ...DEFAULT_SETTINGS, ...data.settings };
     if (!Array.isArray(settings.adultSourceIds)) settings.adultSourceIds = [];
+    delete settings.sponsors;   // 赞助名单随软件内置，不从用户档案导入
     saveSettings();
     queue.setConcurrency(settings.concurrency);
   }
@@ -3100,6 +3150,9 @@ function viewMe() {
     ['sources', '漫画源与插件', '启停 / 编辑 / 导入导出 / 分享码'],
     ['settings', '设置', '成人内容 · 阅读 · 存储'],
     ['migrate', '用户数据迁移', '导出 / 导入 本地用户档案'],
+    ['author-words', '关于作者的初衷', '免费 · 禁止倒卖'],
+    ['sponsors', '赞助名单', '感谢支持者'],
+    ['contact', '联系作者', 'QQ · 邮箱'],
   ];
   return '<header class="topbar"><div class="brand">我的</div></header>'
     + '<div class="card-block">'
@@ -3112,6 +3165,56 @@ function viewMe() {
     + '</div>'
     + '<div class="about-line">' + esc(APP_NAME) + ' v' + VERSION + ' · MIT 开源 · 本地优先</div>'
     + '<button class="btn wide" data-act="about">关于与开源协议</button>';
+}
+
+/* ------------------------------ 赞助名单 ------------------------------ */
+
+function viewSponsors() {
+  const list = sponsorList();
+  const rows = list.map((sp) => {
+    const av = sp.avatar
+      ? '<span class="avatar sponsor-avatar"><img src="' + esc(sp.avatar) + '" alt=""></span>'
+      : '<span class="avatar sponsor-avatar">' + esc(sp.name.slice(0, 1)) + '</span>';
+    return '<div class="row">' + av
+      + '<div class="row-main"><div class="row-title ellipsis">' + esc(sp.name) + '</div>'
+      + '<div class="row-sub ellipsis">赞助者</div></div>'
+      + '</div>';
+  }).join('');
+  const body = list.length
+    ? '<div class="rows">' + rows + '</div>'
+    : emptyHtml('名单还是空的。');
+  return topbar({ title: '赞助名单', back: true })
+    + '<div class="block">'
+    + '<div class="hint">感谢以下朋友的赞助与支持。名单随软件内置、只读；如需加入或修改，请联系作者。</div>'
+    + '</div>'
+    + body;
+}
+
+/* ------------------------------ 联系作者 ------------------------------ */
+
+function viewContact() {
+  return topbar({ title: '联系作者', back: true })
+    + '<div class="block">'
+    + '<div class="hint">反馈问题、提交建议或申请收录来源，可通过以下方式联系作者。</div>'
+    + '</div>'
+    + '<div class="rows">'
+    + '<div class="row"><div class="row-main"><div class="row-title ellipsis">QQ</div><div class="row-sub ellipsis">' + esc(AUTHOR_QQ) + '</div></div>'
+    + '<div class="row-actions"><button class="btn small primary" data-act="copy-author" data-kind="qq">复制</button></div></div>'
+    + '<div class="row"><div class="row-main"><div class="row-title ellipsis">邮箱</div><div class="row-sub ellipsis">' + esc(AUTHOR_EMAIL) + '</div></div>'
+    + '<div class="row-actions"><button class="btn small primary" data-act="copy-author" data-kind="email">复制</button></div></div>'
+    + '</div>';
+}
+
+/* ------------------------------ 关于作者的初衷 ------------------------------ */
+
+function viewAuthorWords() {
+  return topbar({ title: '关于作者的初衷', back: true })
+    + '<div class="block">'
+    + '<div class="author-note">'
+    + AUTHOR_WORDS.map((p) => '<p>' + esc(p) + '</p>').join('')
+    + '</div>'
+    + '</div>'
+    + '<div class="about-line">—— ' + esc(APP_NAME) + ' 作者</div>';
 }
 
 /* ------------------------------ 详情 ------------------------------ */
@@ -3618,6 +3721,7 @@ function viewSettings() {
     + '<div class="block"><div class="block-title">数据</div>'
     + '<div class="row-btns"><button class="btn" data-act="nav" data-view="migrate">导出 / 导入用户数据</button></div>'
     + '</div>'
+
     + '<div class="about-line">' + esc(APP_NAME) + ' v' + VERSION + '</div>';
 }
 
@@ -3769,6 +3873,9 @@ function render() {
     case 'sources': body = viewSources(); break;
     case 'store': body = viewStore(); break;
     case 'settings': body = viewSettings(); break;
+    case 'sponsors': body = viewSponsors(); break;
+    case 'contact': body = viewContact(); break;
+    case 'author-words': body = viewAuthorWords(); break;
     case 'migrate': body = viewMigrate(); break;
     case 'anime-health': body = viewAnimeHealth(); break;
     default: body = viewHome();
@@ -4466,14 +4573,24 @@ async function handleAction(act, el) {
       render();
       return;
     }
+    case 'copy-author': {
+      const kind = el.dataset.kind;
+      await copyText(kind === 'qq' ? AUTHOR_QQ : AUTHOR_EMAIL);
+      return;
+    }
     case 'about':
       openSheet({
         title: '关于 ' + APP_NAME,
         html: '<p>版本 ' + VERSION + ' · 开源协议 MIT。</p>'
           + '<p>纯本地应用：书架、历史、书签、设置与已下载章节都存在本机。数据可导出 .nguser 档案换机恢复。</p>'
           + '<p>来源插件为 JSON + JS，可导入 / 导出 / 分享码；内置来源只做接口适配，内容来自第三方站点。</p>'
-          + '<p>最低 Android 8.0（API 26），适配荣耀 / 华为等 Android 设备。</p>',
-        actions: [{ text: '知道了', primary: true, onClick: () => closeSheet() }],
+          + '<p>最低 Android 8.0（API 26），适配荣耀 / 华为等 Android 设备。</p>'
+          + '<p>作者联系方式：QQ ' + esc(AUTHOR_QQ) + ' · 邮箱 ' + esc(AUTHOR_EMAIL) + '</p>'
+          + '<p>本软件永久免费、无广告、无付费，作者的初衷见「我的 → 关于作者的初衷」。</p>',
+        actions: [
+          { text: '关于作者的初衷', onClick: () => { closeSheet(); go('author-words'); } },
+          { text: '知道了', primary: true, onClick: () => closeSheet() },
+        ],
       });
       return;
     case 'src-nsfw': {

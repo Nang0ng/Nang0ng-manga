@@ -381,7 +381,7 @@ const MOCK_NATIVE = `(function(){
   window.__nativeName = '';
   window.Native = {
     isNative: function(){ return true; },
-    getInfo: function(){ return JSON.stringify({ native: true, platform: 'android', version: '1.1.7' }); },
+    getInfo: function(){ return JSON.stringify({ native: true, platform: 'android', version: '1.1.8' }); },
     setTheme: function(){}, setFullscreen: function(){}, setKeepScreenOn: function(){}, setVolumeKeyNav: function(){},
     toast: function(){}, openUrl: function(){}, shareText: function(){}, vibrate: function(){},
     saveFile: function(){ window.__nativeLegacyCalled = true; throw new Error('legacy saveFile should not be called'); },
