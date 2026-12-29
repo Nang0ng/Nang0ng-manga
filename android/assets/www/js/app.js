@@ -2,6 +2,7 @@
 import {
   APP_NAME, escapeHtml, sanitizeFilename, humanSize, nowText,
   serializePlugin, toBase64, NSFW_KEYWORDS, isNsfwText, isNsfwLabel, classifyNsfw,
+  savedLocationText, exportLocationText,
 } from './core.js';
 import { PluginManager, builtinCatalog, createRuntime } from './engine.js';
 import * as HTTP from './http.js';
@@ -23,7 +24,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.8';
+const VERSION = '1.1.9';
 const AUTHOR_QQ = '2239235146';
 const AUTHOR_EMAIL = '2239235146@qq.com';
 // 关于作者的初衷：在「我的 → 关于作者的初衷」页与「关于」弹层展示。修改文字只需改下面的数组。
@@ -738,14 +739,14 @@ function resetAdultContentState() {
 
 const esc = escapeHtml;
 
-function toast(msg, isErr = false) {
+function toast(msg, isErr = false, ms = 2200) {
   const root = document.getElementById('toast-root');
   if (!root) return;
   const el = document.createElement('div');
   el.className = 'toast' + (isErr ? ' err' : '');
   el.textContent = String(msg);
   root.appendChild(el);
-  setTimeout(() => el.remove(), 2200);
+  setTimeout(() => el.remove(), Math.max(600, Number(ms) || 2200));
 }
 
 function placeholderCover(text) {
@@ -931,6 +932,43 @@ function parseNativeSaved(raw) {
   return raw || {};
 }
 
+/** 当前原生壳平台：android / ios；浏览器返回空串 */
+function nativePlatform() {
+  try {
+    const N = (typeof window !== 'undefined' && window.Native) || null;
+    if (!N || typeof N.getInfo !== 'function') return '';
+    const info = parseNativeSaved(N.getInfo());
+    return String(info.platform || '');
+  } catch (e) { return ''; }
+}
+
+/** 导出文件默认存放位置（页面固定提示用） */
+function exportDirLabel() {
+  return exportLocationText(nativePlatform());
+}
+
+/** 导出完成提示：把保存结果里的原路径翻成「我的手机 > Download > 南宫漫画 > 文件名」 */
+function savedNoticeText(res, fallbackName) {
+  return '已保存到：' + savedLocationText(res && res.path, fallbackName);
+}
+
+/** 一键打开导出文件夹：Android 跳到系统文件管理的 Download/南宫漫画，iOS 打开「文件」App；浏览器没有原生入口 */
+function openExportFolder() {
+  const N = (typeof window !== 'undefined' && window.Native) || null;
+  if (!N || typeof N.openExportFolder !== 'function') {
+    toast('当前环境没有系统文件夹，请手动前往：' + exportDirLabel(), true, 4600);
+    return;
+  }
+  try {
+    const res = parseNativeSaved(N.openExportFolder());
+    if (res && res.ok === false) {
+      toast('打开文件夹失败：' + (res.error || '系统未响应') + '（保存位置：' + exportDirLabel() + '）', true, 4600);
+    }
+  } catch (e) {
+    toast('打开文件夹失败：' + ((e && e.message) || e) + '（保存位置：' + exportDirLabel() + '）', true, 4600);
+  }
+}
+
 /**
  * 分块调用原生保存会话（Android Bridge: saveStart / saveChunk / saveFinish / saveAbort）。
  * 中途失败立即 saveAbort 清理半成品，错误以普通对象返回，不再让 JS 桥抛裸异常。
@@ -968,7 +1006,7 @@ async function saveBytesNativeChunked(N, name, bytes, mime) {
 
 async function saveBytesToPhone(filename, bytes, mime, opts = {}) {
   const quiet = !!opts.silent;
-  const say = (msg, isErr) => { if (!quiet) toast(msg, isErr); };
+  const say = (msg, isErr, ms) => { if (!quiet) toast(msg, isErr, ms); };
   const safeName = sanitizeFilename(filename, 'file.bin');
   const N = (typeof window !== 'undefined' && window.Native) || null;
   if (HTTP.NATIVE && N) {
@@ -987,7 +1025,7 @@ async function saveBytesToPhone(filename, bytes, mime, opts = {}) {
           res = parseNativeSaved(raw);
         }
         if (res.ok) {
-          say('已保存：' + (res.path || safeName));
+          say(savedNoticeText(res, safeName), false, 4600);
         } else {
           say('保存失败：' + (res.error || ''), true);
         }
@@ -1000,7 +1038,7 @@ async function saveBytesToPhone(filename, bytes, mime, opts = {}) {
   }
   try {
     triggerDownload(new Blob([bytes], { type: mime }), safeName);
-    say('已开始下载文件');
+    say('已开始下载：' + safeName + '（保存在' + exportDirLabel() + '）', false, 4600);
     return { ok: true };
   } catch (e) {
     say('保存失败', true);
@@ -1427,14 +1465,14 @@ class NovelTxtStream {
       const fin = parseNativeSaved(await this.N.saveFinish(cur.sid));
       cur.sid = '';
       if (!fin.ok) throw new Error(fin.error || '保存 TXT 失败');
-      out = { name: cur.name, path: fin.path || cur.path, bytes: cur.bytes, chapters: cur.chapters };
+      out = { name: cur.name, path: fin.path || cur.path, bytes: cur.bytes, chapters: cur.chapters, native: true };
     } else {
       if (cur.chunks.length) cur.blobs.push(new Blob(cur.chunks, { type: NOVEL_TXT_MIME }));
       const blob = new Blob(cur.blobs, { type: NOVEL_TXT_MIME });
       cur.blobs = [];
       cur.chunks = [];
       triggerDownload(blob, cur.name);
-      out = { name: cur.name, path: cur.name, bytes: cur.bytes, chapters: cur.chapters };
+      out = { name: cur.name, path: cur.name, bytes: cur.bytes, chapters: cur.chapters, native: false };
     }
     this.current = null;
     return out;
@@ -1555,7 +1593,11 @@ async function exportNovelBookTxt(book, recs, opts = {}) {
     const out = await stream.finish();
     const name = (out && out.name) || (baseName + '.txt');
     const path = (out && out.path) || name;
-    toast('已保存：' + name);
+    if (out && out.native === false) {
+      toast('已开始下载：' + name + '（保存在' + exportDirLabel() + '）', false, 4600);
+    } else {
+      toast('已保存到：' + savedLocationText(path, name), false, 4600);
+    }
     return { ok: true, count: written, total, name, names: [name], paths: [path], volumes: 1 };
   } catch (e) {
     await stream.abort();
@@ -3534,8 +3576,13 @@ function viewDownloads() {
     ? Math.max(0, si.quota - si.usage) : null;
   const summaryLine = '<div class="hint dl-summary">已下载 ' + recs.length + ' 项 · 离线文件约 ' + humanSize(totalSize)
     + (freeBytes !== null ? ' · 剩余可用约 ' + humanSize(freeBytes) : '') + '</div>';
+  const canOpenFolder = !!(typeof window !== 'undefined' && window.Native && typeof window.Native.openExportFolder === 'function');
+  const exportHintLine = '<div class="hint dl-export-hint"><span>导出文件保存位置：' + esc(exportDirLabel()) + '</span>'
+    + (canOpenFolder ? '<button class="btn small" data-act="dl-open-folder">打开文件夹</button>' : '')
+    + '</div>';
   return topbar({ title: '下载管理', back: true })
     + summaryLine
+    + exportHintLine
     + '<div class="block"><div class="block-title">任务 <span id="task-summary" class="hint">' + esc(taskSummary()) + '</span>'
     + (clearableCount ? '<button class="btn small danger" data-act="dl-task-clear-records">一键清理记录（' + clearableCount + '）</button>' : '')
     + (errorCount ? '<button class="btn small danger" data-act="dl-task-clear-errors">清除失败记录（' + errorCount + '）</button>' : '')
@@ -3730,7 +3777,7 @@ function viewSettings() {
 function viewMigrate() {
   return topbar({ title: '用户数据迁移', back: true })
     + '<div class="block"><div class="block-title">导出本地用户档案</div>'
-    + '<div class="hint">把书架（含阅读进度）、阅读历史、书签、设置和来源插件压缩成一个 <b>.nguser</b> 文件，保存到手机下载目录。换手机时把它拷过去导入即可复原。</div>'
+    + '<div class="hint">把书架（含阅读进度）、阅读历史、书签、设置和来源插件压缩成一个 <b>.nguser</b> 文件，保存到：' + esc(exportDirLabel()) + '。换手机时把它拷过去导入即可复原。</div>'
     + '<button class="btn wide primary" data-act="migrate-export">导出 .nguser 文件</button></div>'
     + '<div class="block"><div class="block-title">导入用户档案</div>'
     + '<div class="hint">选择 .nguser（或同格式 .json），确认后覆盖本机书架 / 历史 / 书签 / 设置，并合并插件。建议先导出备份当前数据。</div>'
@@ -4392,6 +4439,9 @@ async function handleAction(act, el) {
     }
     case 'dl-read':
       await openDownloadedByKey(el.dataset.key);
+      return;
+    case 'dl-open-folder':
+      openExportFolder();
       return;
     case 'dl-export': {
       const rec = (state.downloadRecords || []).find((r) => r.key === el.dataset.key);

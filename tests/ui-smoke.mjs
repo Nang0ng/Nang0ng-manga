@@ -1049,6 +1049,35 @@ await check('点击已完成任务可直接打开离线阅读', async () => {
 await ev("(function(){ var b=document.querySelector('#reader-layer [data-r=\"close\"]'); if(b) b.click(); return true; })()");
 await sleep(250);
 
+// 一键打开导出文件夹：原生壳里显示按钮并调用桥，浏览器里不显示
+await ev("window.Native = { getInfo: function(){ return JSON.stringify({ platform: 'android' }); }, openExportFolder: function(){ window.__folderCalls = (window.__folderCalls || 0) + 1; return JSON.stringify({ ok: true }); } };");
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="downloads"]');
+await sleep(500);
+await check('下载管理在原生壳里显示「打开文件夹」按钮与 Android 保存位置', async () => {
+  const t = await text();
+  return t.includes('导出文件保存位置：我的手机 > Download > 南宫漫画')
+    && (await ev("!!document.querySelector('[data-act=\"dl-open-folder\"]')"));
+});
+await click('[data-act="dl-open-folder"]');
+await check('点击「打开文件夹」调用原生桥', async () => {
+  return (await ev("window.__folderCalls")) === 1;
+});
+await ev("delete window.Native; true");
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="tab"][data-tab="me"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="downloads"]');
+await sleep(500);
+await check('浏览器环境隐藏「打开文件夹」按钮', async () => {
+  return (await ev("!!document.querySelector('[data-act=\"dl-open-folder\"]')")) === false
+    && (await text()).includes('导出文件保存位置：浏览器下载目录');
+});
+
 await check('无 JS 运行时异常', async () => errors.filter((e) => e.startsWith('EXC')).length === 0);
 
 console.log('');

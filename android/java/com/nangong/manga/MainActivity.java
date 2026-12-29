@@ -12,6 +12,8 @@ import android.net.Uri;
 import android.os.Build;
 import android.os.Bundle;
 import android.os.Environment;
+import android.os.Looper;
+import android.provider.DocumentsContract;
 import android.provider.MediaStore;
 import android.util.Base64;
 import android.view.KeyEvent;
@@ -1131,6 +1133,89 @@ public class MainActivity extends Activity {
         }
     }
 
+    /* --------------------------- 打开导出文件夹 --------------------------- */
+
+    /** 在 UI 线程启动 Activity：返回 null 表示启动成功，否则返回错误文本 */
+    private String launchOnUi(final Intent intent) {
+        if (Looper.myLooper() == Looper.getMainLooper()) {
+            try { startActivity(intent); return null; } catch (Throwable t) { return saveErrText(t); }
+        }
+        final String[] err = new String[1];
+        final java.util.concurrent.CountDownLatch latch = new java.util.concurrent.CountDownLatch(1);
+        runOnUiThread(new Runnable() {
+            @Override
+            public void run() {
+                try { startActivity(intent); } catch (Throwable t) { err[0] = saveErrText(t); }
+                latch.countDown();
+            }
+        });
+        try {
+            latch.await(3000, java.util.concurrent.TimeUnit.MILLISECONDS);
+        } catch (InterruptedException e) {
+            Thread.currentThread().interrupt();
+        }
+        return err[0];
+    }
+
+    /**
+     * 一键跳到系统文件管理器里的导出文件夹：我的手机 > Download > 南宫漫画。
+     * 依次尝试 DocumentsUI 直开目录 → 点名 DocumentsUI 包 → 系统目录选择器定位 → Download 根目录。
+     * 返回 {"ok":true} 或 {"ok":false,"error":"..."}。
+     */
+    private String openExportFolder() {
+        JSONObject out = new JSONObject();
+        try {
+            String rel = Environment.DIRECTORY_DOWNLOADS + "/南宫漫画";
+            Uri dirUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents", "primary:" + rel);
+            Intent view = new Intent(Intent.ACTION_VIEW);
+            view.setDataAndType(dirUri, DocumentsContract.Document.MIME_TYPE_DIR);
+            view.addCategory(Intent.CATEGORY_DEFAULT);
+            view.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            String e1 = launchOnUi(view);
+            if (e1 == null) { out.put("ok", true); return out.toString(); }
+
+            // 部分机型默认解析不到 DocumentsUI，点名包名再试
+            String err = e1;
+            for (String pkg : new String[]{"com.android.documentsui", "com.google.android.documentsui"}) {
+                Intent explicit = new Intent(view);
+                explicit.setPackage(pkg);
+                String e2 = launchOnUi(explicit);
+                if (e2 == null) { out.put("ok", true); return out.toString(); }
+                err = e2;
+            }
+
+            // 兜底一：系统目录选择器默认定位到该目录
+            Intent tree = new Intent(Intent.ACTION_OPEN_DOCUMENT_TREE);
+            tree.putExtra("android.provider.extra.INITIAL_URI", dirUri);
+            tree.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            String e3 = launchOnUi(tree);
+            if (e3 == null) { out.put("ok", true); return out.toString(); }
+            err = e3;
+
+            // 兜底二：打开 Download 根目录
+            Uri rootUri = DocumentsContract.buildDocumentUri(
+                    "com.android.externalstorage.documents", "primary:" + Environment.DIRECTORY_DOWNLOADS);
+            Intent root = new Intent(Intent.ACTION_VIEW);
+            root.setDataAndType(rootUri, DocumentsContract.Document.MIME_TYPE_DIR);
+            root.addCategory(Intent.CATEGORY_DEFAULT);
+            root.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            String e4 = launchOnUi(root);
+            if (e4 == null) { out.put("ok", true); return out.toString(); }
+            err = e4;
+
+            out.put("ok", false);
+            out.put("error", err);
+        } catch (Throwable t) {
+            try {
+                out.put("ok", false);
+                out.put("error", saveErrText(t));
+            } catch (Throwable ignored) {
+            }
+        }
+        return out.toString();
+    }
+
     private class Bridge {
         @JavascriptInterface
         public boolean isNative() {
@@ -1195,6 +1280,12 @@ public class MainActivity extends Activity {
         @JavascriptInterface
         public String saveRename(String path, String newName) {
             return MainActivity.this.saveRename(path, newName);
+        }
+
+        /** 一键打开导出文件夹：我的手机 > Download > 南宫漫画 */
+        @JavascriptInterface
+        public String openExportFolder() {
+            return MainActivity.this.openExportFolder();
         }
 
         /** 黑白主题切换时同步状态栏 / 导航栏 / WebView 底色。mode: dark | light */

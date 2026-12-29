@@ -400,6 +400,33 @@ export function sanitizeFilename(name, fallback = 'untitled') {
   return s || fallback;
 }
 
+/**
+ * 把保存文件返回的原生路径转成用户看得懂的存放位置文案（用于导出完成提示）：
+ * - Android 公共下载目录：Download/南宫漫画/文件名 → 我的手机 > Download > 南宫漫画 > 文件名
+ * - Android 应用专属目录（回退）：/.../Android/data/<包名>/files/Download/文件名
+ * - iOS：/.../Documents/Downloads/文件名 → 文件 App > 我的 iPhone > 南宫漫画 > Downloads > 文件名
+ */
+export function savedLocationText(path, fallbackName = '') {
+  const raw = String(path == null ? '' : path).replace(/\\/g, '/').trim();
+  const fallback = String(fallbackName == null ? '' : fallbackName).trim();
+  if (!raw) return fallback;
+  const join = (head, tail) => (tail ? head + ' > ' + tail : head);
+  let m = raw.match(/(?:^|\/)Download\/南宫漫画(?:\/(.+))?$/);
+  if (m) return join('我的手机 > Download > 南宫漫画', m[1]);
+  m = raw.match(/(?:^|\/)(Android\/data\/[^/]+\/files\/Download)(?:\/(.+))?$/);
+  if (m) return join('应用专属目录（' + m[1] + '）', m[2]);
+  m = raw.match(/\/Documents\/Downloads(?:\/(.+))?$/);
+  if (m) return join('文件 App > 我的 iPhone > 南宫漫画 > Downloads', m[1]);
+  return raw;
+}
+
+/** 导出文件默认存放位置（页面固定提示用）：platform 取 android / ios，其它按浏览器下载目录处理 */
+export function exportLocationText(platform = '') {
+  if (platform === 'android') return '我的手机 > Download > 南宫漫画';
+  if (platform === 'ios') return '文件 App > 我的 iPhone > 南宫漫画 > Downloads';
+  return '浏览器下载目录';
+}
+
 export function extFromContentType(ct) {
   const map = {
     'image/jpeg': 'jpg', 'image/jpg': 'jpg', 'image/png': 'png', 'image/webp': 'webp',

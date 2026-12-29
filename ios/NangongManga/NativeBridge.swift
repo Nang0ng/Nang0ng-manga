@@ -39,6 +39,7 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
         openUrl: function (url) { ngSync('openUrl', { url: String(url || '') }); },
         shareText: function (text) { ngSync('shareText', { text: String(text == null ? '' : text) }); },
         vibrate: function (ms) { ngSync('vibrate', { ms: Number(ms) || 0 }); },
+        openExportFolder: function () { return ngSync('openExportFolder', {}); },
         saveStart: async function (name, mime) {
           return await ngPost({ cmd: 'saveStart', name: String(name || 'file.bin'), mime: String(mime || '') });
         },
@@ -209,6 +210,19 @@ final class NativeBridge: NSObject, WKScriptMessageHandlerWithReply {
                 }
             }
             return ""
+
+        case "openExportFolder":
+            // 打开系统「文件」App；应用自身的 Documents 在「我的 iPhone > 南宫漫画」里可见
+            guard let url = URL(string: "shareddocuments://") else {
+                return jsonString(["ok": false, "error": "folder link unavailable"])
+            }
+            if UIApplication.shared.canOpenURL(url) {
+                DispatchQueue.main.async {
+                    UIApplication.shared.open(url, options: [:], completionHandler: nil)
+                }
+                return jsonString(["ok": true])
+            }
+            return jsonString(["ok": false, "error": "系统「文件」App 不支持该跳转"])
 
         case "saveFile":
             let name = (obj["name"] as? String) ?? "file.bin"

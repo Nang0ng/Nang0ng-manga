@@ -259,6 +259,10 @@ await sleep(700);
 await check('下载管理的小说分组有「导出整本 TXT」按钮', async () => {
   return (await ev("!!document.querySelector('[data-act=\"dl-book-export\"]')")) === true;
 });
+await check('下载管理显示导出文件默认保存位置', async () => {
+  const t = await text();
+  return t.includes('导出文件保存位置：浏览器下载目录');
+});
 await check('下载管理章节按 1→2→3 顺序显示（任务列表同样有序）', async () => {
   const rows = await ev("[].slice.call(document.querySelectorAll('.dl-group .row-title')).map(function(x){ return x.textContent.trim(); })");
   const taskText = await ev("[].slice.call(document.querySelectorAll('#dl-task-list .task')).map(function(x){ return x.textContent; }).join('\\n')");
@@ -381,7 +385,7 @@ const MOCK_NATIVE = `(function(){
   window.__nativeName = '';
   window.Native = {
     isNative: function(){ return true; },
-    getInfo: function(){ return JSON.stringify({ native: true, platform: 'android', version: '1.1.8' }); },
+    getInfo: function(){ return JSON.stringify({ native: true, platform: 'android', version: '1.1.9' }); },
     setTheme: function(){}, setFullscreen: function(){}, setKeepScreenOn: function(){}, setVolumeKeyNav: function(){},
     toast: function(){}, openUrl: function(){}, shareText: function(){}, vibrate: function(){},
     saveFile: function(){ window.__nativeLegacyCalled = true; throw new Error('legacy saveFile should not be called'); },
@@ -492,6 +496,11 @@ await check('大 TXT 走分块保存且不调用旧 saveFile', async () => {
 await check('分块保存内容完整且按目录顺序', async () => await ev("(function(){ var t=window.__nativeSaved.text; var a=t.indexOf('第一章 长文'), b=t.indexOf('第二章 长文'), c=t.indexOf('第三章 长文'); return a>=0 && b>a && c>b && t.indexOf('正文-第一章 长文')>a && t.indexOf('正文-第三章 长文')>c && (t.match(/测试内容/g)||[]).length >= 60000; })()"));
 
 await check('整本导出完成状态正常显示', async () => (await ev("document.getElementById('whole-book-hint') ? document.getElementById('whole-book-hint').textContent : ''")).indexOf('已合并导出') >= 0);
+
+await check('整本导出完成时提示保存位置', async () => {
+  const ok = await waitFor("(document.getElementById('toast-root') && document.getElementById('toast-root').innerText.includes('已保存到：/mock/大本小说.txt'))", 5000);
+  return ok;
+});
 
 // 6. 大书单文件：正文超过 3MB（旧版会自动拆成 书名_01 / 书名_02），现在仍只导出一个 书名.txt
 console.log('== 大书单文件 TXT（超过 3MB 仍只导出一个 TXT） ==');

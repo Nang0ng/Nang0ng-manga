@@ -301,6 +301,8 @@ body.reader-open { overflow: hidden; }
 .task-clickable { cursor: pointer; }
 .task-clickable:active { transform: scale(.995); }
 .dl-summary { padding-top: 0; }
+.dl-export-hint { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+.dl-export-hint .btn { flex: 0 0 auto; }
 .block-title .btn { margin-left: auto; font-weight: 400; }
 .bar { height: 5px; border-radius: 3px; background: var(--line); margin-top: 7px; overflow: hidden; }
 .bar i { display: block; height: 100%; background: linear-gradient(90deg, var(--accent), var(--accent2)); }

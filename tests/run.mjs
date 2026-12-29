@@ -4,7 +4,7 @@ import crypto from 'node:crypto';
 import {
   pick, zipStore, decodeAny, encodeShareCode, normalizePlugin, serializePlugin,
   classifyNsfw, isNsfwText, isNsfwLabel, sanitizeFilename, humanSize, crc32, toBase64, fromBase64,
-  validatePlugin, NSFW_KEYWORDS,
+  validatePlugin, NSFW_KEYWORDS, savedLocationText, exportLocationText,
 } from '../android/assets/www/js/core.js';
 import {
   builtinPlugins, builtinCatalog, createRuntime, PluginManager, normalizeChapters, normalizeSearch, normalizePages, normalizePlay, STORAGE_KEY,
@@ -41,6 +41,20 @@ test('pick 点路径与通配', () => {
   assert.equal(pick(o, 'a.b[0].c'), 1);
   assert.deepEqual(pick(o, 'a.b[*].c'), [1, 2]);
   assert.equal(pick(o, 'a.x.y'), undefined);
+});
+
+test('导出保存位置文案', () => {
+  assert.equal(savedLocationText('Download/南宫漫画/书名.txt'), '我的手机 > Download > 南宫漫画 > 书名.txt');
+  assert.equal(savedLocationText('/storage/emulated/0/Download/南宫漫画/书.cbz'), '我的手机 > Download > 南宫漫画 > 书.cbz');
+  assert.equal(savedLocationText('/storage/emulated/0/Android/data/com.nangong.manga/files/Download/a.txt'),
+    '应用专属目录（Android/data/com.nangong.manga/files/Download） > a.txt');
+  assert.equal(savedLocationText('/var/mobile/Containers/Data/Application/ABC/Documents/Downloads/书.txt'),
+    '文件 App > 我的 iPhone > 南宫漫画 > Downloads > 书.txt');
+  assert.equal(savedLocationText('', 'file.txt'), 'file.txt');
+  assert.equal(savedLocationText('C:\\tmp\\x.txt'), 'C:/tmp/x.txt');
+  assert.equal(exportLocationText('android'), '我的手机 > Download > 南宫漫画');
+  assert.equal(exportLocationText('ios'), '文件 App > 我的 iPhone > 南宫漫画 > Downloads');
+  assert.equal(exportLocationText(''), '浏览器下载目录');
 });
 
 test('插件规范化与分享码往返', () => {
