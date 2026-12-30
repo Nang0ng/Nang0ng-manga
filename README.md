@@ -1,4 +1,4 @@
-# 南宫漫画（Nangong Manga）
+﻿# 南宫漫画（Nangong Manga）
 
 安卓 8.0+（API 26+）与 iOS 16.4+ 可用的漫画 / 小说阅读器，**本地优先 + 插件化来源 + MIT 开源**。
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
@@ -30,7 +30,7 @@
 - 新增内置源（开箱即用、自动启用，无需逐个添加）：禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；JM 图片在阅读 / 下载时自动分片还原；所有漫画封面左下角都会标注来源名
 - 2026-12 新增内置源：哔哩哔哩番剧（`anime.bilibili`，官方接口，国内直连）、腾讯动漫（`qqmanga`，ac.qq.com，国内直连）、塔读小说（`novel.tadu`，tadu.com，国内直连）、极速漫画（`jisu`，m.1kkk.com）、新新漫画（`xmanhua`，xmanhua.com）、漫画盘（`manhuapan`，manhuapan.com）；R18 专区新增漫蛙漫画（`manwa`）与禁漫天堂小说（`novel.jm18`）
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
-- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.1.9-unsigned.ipa](dist/Nang0ng-manga-ios-v1.1.9-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.1.9>）
+- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.2.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.2.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.2.0>）
 - 开源协议：[MIT](LICENSE)
 - 桌面名称 / 图标：`南宫漫画`（预览版显示「南宫漫画·预览」），头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖
