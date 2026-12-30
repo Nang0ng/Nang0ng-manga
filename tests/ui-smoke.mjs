@@ -256,6 +256,20 @@ await check('清空搜索历史', async () => {
   const ui = await ev("document.querySelectorAll('.sh-item').length");
   return Array.isArray(list) && list.length === 0 && ui === 0;
 });
+// 搜索草稿：输入后切换筛选 / 返回再进入，都不能把未提交的关键词弄丢
+await ev("(function(){var i=document.getElementById('search-input'); i.value='未提交的搜索草稿'; i.dispatchEvent(new Event('input',{bubbles:true})); return true;})()");
+await click('[data-act="search-kind"][data-tab="novel"]');
+await sleep(400);
+await check('切换搜索类型后保留输入框里的草稿', async () => {
+  return (await ev("(document.getElementById('search-input')||{}).value||''")) === '未提交的搜索草稿';
+});
+await click('[data-act="back"]');
+await sleep(250);
+await click('[data-act="nav"][data-view="search"]');
+await sleep(300);
+await check('返回后重新进入搜索页仍保留草稿', async () => {
+  return (await ev("(document.getElementById('search-input')||{}).value||''")) === '未提交的搜索草稿';
+});
 await check('搜索页提供 全部/漫画/动漫/小说 类型筛选', async () => {
   const labels = await ev("[].slice.call(document.querySelectorAll('[data-act=\"search-kind\"]')).map(function(b){return b.textContent;}).join(',')");
   return labels === '全部,漫画,动漫,小说';
@@ -673,6 +687,12 @@ await check('分类内搜索可用并提示来源不支持限定分类', async (
   const ok = await waitFor("!!document.querySelector('.card') && document.body.innerText.includes('在分类「示例分类」中搜索「南宫」')", 15000);
   const t = await text();
   return ok && t.includes('当前来源不支持按分类限定搜索') && t.includes('南宫示例');
+});
+await ev("(function(){var i=document.getElementById('zone-search-input'); i.value='分类内未提交草稿'; i.dispatchEvent(new Event('input',{bubbles:true})); return true;})()");
+await click('[data-act="zone-back"]');
+await sleep(300);
+await check('返回分类列表后保留专区搜索草稿', async () => {
+  return (await ev("(document.getElementById('zone-search-input')||{}).value||''")) === '分类内未提交草稿';
 });
 await send('Network.emulateNetworkConditions', { offline: false, latency: 0, downloadThroughput: -1, uploadThroughput: -1 });
 

@@ -747,7 +747,7 @@ test('新增内置源已注册、不重复且默认启用', () => {
   const ids = list.map((p) => p.id);
   assert.equal(new Set(ids).size, ids.length, '内置来源 id 应唯一');
   const expect = {
-    manga: ['dogemanga', 'fffdm'],
+    manga: ['dogemanga', 'fffdm', 'jisu', 'xmanhua', 'manhuapan'],
     anime: ['anime.tyyszy', 'anime.rycjapi', 'anime.subocaiji', 'anime.huyaapi', 'anime.jyzyapi'],
     novel: ['novel.2kzw', 'novel.9bqg', 'novel.biquge8'],
   };

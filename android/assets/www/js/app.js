@@ -24,7 +24,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.1.9';
+const VERSION = '1.2.0';
 const AUTHOR_QQ = '2239235146';
 const AUTHOR_EMAIL = '2239235146@qq.com';
 // 关于作者的初衷：在「我的 → 关于作者的初衷」页与「关于」弹层展示。修改文字只需改下面的数组。
@@ -730,7 +730,7 @@ function resetAdultContentState() {
   state.zones.loadSeq = (state.zones.loadSeq || 0) + 1;
   if (state.zones.tab === 'r18') state.zones.tab = 'manga';
   state.downloadRecords = null;
-  resetZoneSearch();
+  resetZoneSearch(true);
 }
 
 /* ========================================================================== */
@@ -2252,11 +2252,11 @@ async function loadZoneCats(force = false) {
   render();
 }
 
-function resetZoneSearch() {
+function resetZoneSearch(clearQuery = false) {
   const s = state.zones.search;
   if (!s) return;
   s.seq = (s.seq || 0) + 1;
-  s.q = '';
+  if (clearQuery) s.q = '';
   s.active = false;
   s.loading = false;
   s.items = [];
@@ -3904,9 +3904,23 @@ async function addAnimeSite() {
 
 /* ------------------------------ 总渲染 ------------------------------ */
 
+/** 重绘前记下正在编辑的搜索框和光标位置，避免异步结果刷新时把键盘/光标顶掉 */
+function focusedSearchField() {
+  const el = document.activeElement;
+  if (!el || (el.id !== 'search-input' && el.id !== 'zone-search-input')) return null;
+  let start = null;
+  let end = null;
+  try {
+    start = el.selectionStart;
+    end = el.selectionEnd;
+  } catch (e) { /* 某些输入类型不支持选区 */ }
+  return { id: el.id, start, end };
+}
+
 function render() {
   const app = document.getElementById('app');
   if (!app) return;
+  const activeSearch = focusedSearchField();
   let body = '';
   const topLevel = ['home', 'zones', 'shelf', 'me'].includes(state.view);
   switch (state.view) {
@@ -3934,6 +3948,15 @@ function render() {
     if (inp && state.search.focus) {
       state.search.focus = false;
       setTimeout(() => inp.focus(), 30);
+    }
+  }
+  if (activeSearch) {
+    const inp = document.getElementById(activeSearch.id);
+    if (inp) {
+      try { inp.focus({ preventScroll: true }); } catch (e) { inp.focus(); }
+      try {
+        if (activeSearch.start != null) inp.setSelectionRange(activeSearch.start, activeSearch.end);
+      } catch (e) { /* ignore */ }
     }
   }
 }
@@ -4187,7 +4210,7 @@ async function handleAction(act, el) {
       loadZoneSearch(true);
       return;
     case 'zone-search-clear':
-      resetZoneSearch();
+      resetZoneSearch(true);
       render();
       return;
     case 'kw-search':
@@ -4774,6 +4797,13 @@ document.addEventListener('click', (e) => {
     toast('操作失败：' + ((err && err.message) || err), true);
     console.error(err);
   });
+});
+
+document.addEventListener('input', (e) => {
+  const el = e.target;
+  if (!el) return;
+  if (el.id === 'search-input') state.search.q = el.value;
+  else if (el.id === 'zone-search-input') state.zones.search.q = el.value;
 });
 
 document.addEventListener('submit', (e) => {

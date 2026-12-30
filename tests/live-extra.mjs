@@ -59,6 +59,9 @@ const SEARCH_TERMS = {
   wnacg: '海贼',
   nhentai: 'test',
   ehentai: 'test',
+  jisu: '海贼',
+  xmanhua: '鬼滅',
+  manhuapan: '海贼',
 };
 
 async function testSource(plugin) {
@@ -114,7 +117,7 @@ async function testSource(plugin) {
 
 async function main() {
   const plugins = builtinPlugins();
-  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5', 'mangabz', 'manhuaren', 'wnacg', 'nhentai', 'ehentai']) {
+  for (const id of ['jm', 'manhuagui', 'kanman', 'zaimanhua', 'dm5', 'mangabz', 'manhuaren', 'wnacg', 'nhentai', 'ehentai', 'jisu', 'xmanhua', 'manhuapan']) {
     const plugin = plugins.find((p) => p.id === id);
     if (!plugin) { check('内置源 ' + id, false, '未找到'); continue; }
     try { await testSource(plugin); } catch (e) { check(id, false, String(e && e.message || e)); }
