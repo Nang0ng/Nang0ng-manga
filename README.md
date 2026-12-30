@@ -1,13 +1,12 @@
-﻿# 南宫漫画（Nangong Manga）
+# 南宫漫画（Nangong Manga）
 
 安卓 8.0+（API 26+）与 iOS 16.4+ 可用的漫画 / 小说阅读器，**本地优先 + 插件化来源 + MIT 开源**。
 一个 WebView 壳（Android 纯 SDK / iOS SwiftUI + WKWebView，均无第三方库）套一个无构建步骤的静态 Web App，所有业务逻辑在 `android/assets/www/js`。
 
 - 仓库：<https://github.com/Nang0ng/Nang0ng-manga>（MIT 开源，欢迎 Issue / PR）
-- 安装包：[南宫漫画-v1.2.0.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.2.0/Nang0ng-manga-v1.2.0.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.2.0.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.2.0.apk`）
+- 安装包：[南宫漫画-v1.1.9.apk](https://github.com/Nang0ng/Nang0ng-manga/releases/download/v1.1.9/Nang0ng-manga-v1.1.9.apk)（Release 附件，中文显示名；实际文件名 `Nang0ng-manga-v1.1.9.apk`，仓库内亦存于 `dist/Nang0ng-manga-v1.1.9.apk`）
 - 版本历史：
-  - **v1.2.0**：内置来源扩充 —— 新增 哔哩哔哩番剧（`anime.bilibili`，官方接口，国内直连）、腾讯动漫（`qqmanga`，ac.qq.com）、塔读小说（`novel.tadu`，tadu.com）、极速漫画（`jisu`，m.1kkk.com）、新新漫画（`xmanhua`，xmanhua.com）、漫画盘（`manhuapan`，manhuapan.com）；R18 专区新增 漫蛙漫画（`manwa`）与禁漫天堂小说（`novel.jm18`）；修复搜索框输入后点别处或返回内容丢失的问题 —— 重绘时保留搜索草稿、焦点与光标选区，仅「清除搜索」才清空；同步 iOS 共享前端
-  - **v1.1.9**：下载管理新增导出文件保存位置提示与「打开文件夹」按钮 —— Android 直接跳到系统文件管理里的 `Download/南宫漫画`，iOS 打开系统「文件」App；导出完成后提示完整保存路径（我的手机 > Download > 南宫漫画 > 文件名），用户数据迁移页也显示保存位置；同步 iOS 共享前端
+  - **v1.1.9**：下载管理新增导出文件保存位置提示与「打开文件夹」按钮 —— Android 直接跳到系统文件管理里的 `Download/南宫漫画`，iOS 打开系统「文件」App；导出完成后提示完整保存路径（我的手机 > Download > 南宫漫画 > 文件名），用户数据迁移页也显示保存位置；搜索草稿保留 —— 搜索框输入后切换筛选、返回或重绘，都不丢未提交的关键词与光标位置；同步 iOS 共享前端
   - **v1.1.8**：漫画 / 小说阅读器新增「目录」按钮与全部章节抽屉（当前章高亮并自动滚到视野中间，点一章直接跳转）
   - **v1.1.7**：小说详情页整本下载按钮改名为「下载整本txt」，整本导出始终写入同一个「书名.txt」——不再按 3MB / 250 章自动分卷；Android / iOS 统一走原生分块流式保存（32KB 原始字节一块，Android 走 saveStart / saveChunk / saveFinish 会话，iOS 桥补齐 saveStart / saveChunk / saveFinish / saveAbort），修复大 TXT 整本导出与单章保存时报 `Java exception was raised during method invocation` 的问题，保存失败时错误提示带上出错阶段（打开保存会话 / 写入第 N 块 / 结束保存），浏览器端改用 Blob 分片缓冲后一次性下载单个 TXT；整本 TXT 改为原样导出 —— 不再添加书名 / 作者 / 来源 / 章节数头部与额外标题、分隔符，不改写原文空白；拷贝漫画小说源新增 `bookText` 整本原文接口，按卷原样拼接原始 TXT（跳过 `start_lines=end_lines=0` 的插图条目，整卷正文不再重复，目录未覆盖的原书内容也完整保留）；同步 iOS 共享前端
   - **v1.1.6**：书架分类与整理 —— 书架顶部按「全部 / 漫画 / 动漫 / 小说」分开放并显示数量；书籍可置顶（取消置顶）；新建、重命名、删除自定义分组，并把书移动到分组 / 移出分组，分组可筛选并随 `.nguser` 档案导出导入；动漫离线下载 —— 详情页剧集可勾选 / 全选下载，HLS 流自动选择最高清晰度并抓取密钥、初始化分片与媒体分片（支持 AES-128 加密流），直链 MP4 直接保存，下载完成后在 App 内离线播放（hls.js + IndexedDB），可合并导出 `.ts` / `.mp4`，线路失败自动切换下一条；下载管理优化 —— 任务可取消 / 重试 / 打开 / 删除失败记录、清除失败记录，已完成任务可直接点开离线内容，任务完成后自动刷新离线列表；下载时显示预计所需空间与已下载大小（HLS 分片动态估算、直链 HEAD 探测、漫画按页估算），下载管理显示离线文件占用和剩余可用空间；同步 iOS 共享前端
@@ -28,9 +27,8 @@
   - **v1.0.1**：修复目录加载不出来 / 加载慢 —— 多线路并发竞速 + 自动切换、空章节不再当成功、章节分页并行；线路对冲换线（粘性线路 0.8 秒没回就并发其它线路）；请求合并与内存缓存；小说整卷正文缓存；阅读器自动预取下一话/下一章（漫画预取图集并预热前两页）
   - **v1.0.0**：初始版本
 - 新增内置源（开箱即用、自动启用，无需逐个添加）：禁漫天堂 (JM)、漫画柜、看漫画、再漫画、动漫屋、Mangabz、漫画人、绅士漫画 (wnacg)、Nhentai、E-Hentai；JM 图片在阅读 / 下载时自动分片还原；所有漫画封面左下角都会标注来源名
-- 2026-12 新增内置源：哔哩哔哩番剧（`anime.bilibili`，官方接口，国内直连）、腾讯动漫（`qqmanga`，ac.qq.com，国内直连）、塔读小说（`novel.tadu`，tadu.com，国内直连）、极速漫画（`jisu`，m.1kkk.com）、新新漫画（`xmanhua`，xmanhua.com）、漫画盘（`manhuapan`，manhuapan.com）；R18 专区新增漫蛙漫画（`manwa`）与禁漫天堂小说（`novel.jm18`）
 - iOS 工程：[ios/](ios/README.md)（自带 Xcode 自动签名配置、macOS 构建脚本、GitHub Actions 未签名 / 已签名 IPA 工作流）
-- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.2.0-unsigned.ipa](dist/Nang0ng-manga-ios-v1.2.0-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.2.0>）
+- iOS 未签名 IPA：[dist/Nang0ng-manga-ios-v1.1.9-unsigned.ipa](dist/Nang0ng-manga-ios-v1.1.9-unsigned.ipa)（需用 Sideloadly / zsign 配合 Apple 证书签名后安装；CI 每次构建也会同步产出；Release：<https://github.com/Nang0ng/Nang0ng-manga/releases/tag/ios-v1.1.9>）
 - 开源协议：[MIT](LICENSE)
 - 桌面名称 / 图标：`南宫漫画`（预览版显示「南宫漫画·预览」），头像取自 `branding/avatar-source.jpg`（自适应图标 + 各密度 mipmap）
 - 兼容性：最低 Android 8.0，targetSdk 34，界面按荣耀 / 华为等国产系统常规 WebView 实现适配，无 Google 服务依赖

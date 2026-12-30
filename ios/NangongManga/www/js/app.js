@@ -24,7 +24,7 @@ const HISTORY_KEY = 'ng.history.v1';
 const MARKS_KEY = 'ng.marks.v1';
 const SEARCH_HISTORY_KEY = 'ng.search.history.v1';
 const ANIME_HEALTH_KEY = 'ng.anime.health.v1';
-const VERSION = '1.2.0';
+const VERSION = '1.1.9';
 const AUTHOR_QQ = '2239235146';
 const AUTHOR_EMAIL = '2239235146@qq.com';
 // 关于作者的初衷：在「我的 → 关于作者的初衷」页与「关于」弹层展示。修改文字只需改下面的数组。

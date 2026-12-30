@@ -1,4 +1,4 @@
-# 南宫漫画 / APK 构建脚本（不依赖 Gradle，直接用 Android SDK 命令行工具）
+﻿# 南宫漫画 / APK 构建脚本（不依赖 Gradle，直接用 Android SDK 命令行工具）
 # 用法：powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1
 #       powershell -ExecutionPolicy Bypass -File scripts\build-apk.ps1 -Variant preview
 # 说明：aapt2 在 Windows 下对含全角括号等非 ASCII 的路径支持不好，
@@ -38,8 +38,8 @@ $keystoreDir = Join-Path $proj 'keystore'
 $keystore = Join-Path $keystoreDir 'nangong.keystore'
 $ksPass = 'nangong123'
 $ksAlias = 'nangong'
-$baseVersion = '1.2.0'
-$baseCode = 23
+$baseVersion = '1.1.9'
+$baseCode = 24
 
 # 用码点拼中文，避免 Windows PowerShell 5.1 按 ANSI 解析无 BOM 脚本时把字面量读乱
 $cnName = -join ([char[]](0x5357, 0x5BAB, 0x6F2B, 0x753B))
